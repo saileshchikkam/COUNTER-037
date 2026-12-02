@@ -113,11 +113,12 @@ function useValue<T extends HTMLElement & { value: string }>(
   return ref;
 }
 
-export function Field({ label, value, onValue, id, type = 'text', disabled, readOnly, error, max, mode, className, controls, activeOption }: {
+export function Field({ label, value, onValue, id, type = 'text', disabled, readOnly, error, max, mode, rows, className, controls, activeOption }: {
   label: string; value: string; onValue?: (value: string) => void; id?: string;
   type?: 'text' | 'textarea' | 'date' | 'search'; disabled?: boolean; readOnly?: boolean;
   error?: string; max?: number; mode?: 'decimal' | 'numeric' | 'tel'; className?: string;
   controls?: string; activeOption?: string;
+  rows?: number;
 }) {
   const ref = useValue<HTMLElementTagNameMap['md-outlined-text-field']>(value, 'input', next => {
     const characters = Array.from(next);
@@ -127,8 +128,30 @@ export function Field({ label, value, onValue, id, type = 'text', disabled, read
     }
     onValue?.(next);
   });
+  useLayoutEffect(() => {
+    const control = ref.current!;
+    if (disabled || readOnly || type === 'date') return;
+    const paste = (event: ClipboardEvent) => {
+      const input = event.composedPath()[0];
+      if (!(input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement) ||
+          input.selectionStart === null || input.selectionEnd === null || !event.clipboardData) return;
+      const original = event.clipboardData.getData('text/plain');
+      const start = input.selectionStart;
+      const end = input.selectionEnd;
+      let text = original;
+      if (start === 0) text = text.trimStart();
+      if (end === input.value.length) text = text.trimEnd();
+      if (type !== 'textarea') text = text.replace(/[\r\n]+/g, ' ');
+      if (text === original) return;
+      event.preventDefault();
+      input.setRangeText(text, start, end, 'end');
+      input.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertFromPaste', data: text }));
+    };
+    control.addEventListener('paste', paste);
+    return () => control.removeEventListener('paste', paste);
+  }, [ref, disabled, readOnly, type]);
   return <md-outlined-text-field ref={ref} class={className} id={id} label={label} type={type}
-    rows={type === 'textarea' ? 1 : undefined} disabled={disabled || undefined}
+    rows={type === 'textarea' ? rows ?? 1 : undefined} disabled={disabled || undefined}
     readonly={readOnly || undefined} inputmode={mode}
     aria-controls={controls} aria-activedescendant={activeOption}
     error={!!error || undefined} error-text={error} autocomplete="off" />;
@@ -164,20 +187,28 @@ export function Rate({ value, onValue, disabled }: {
   </fieldset>;
 }
 
-export function Dialog({ title, close, children, actions }: {
-  title: string; close: () => void; children: ReactNode; actions?: ReactNode;
+export function Dialog({ title, close, children, actions, size }: {
+  title: string; close: () => void; children: ReactNode; actions?: ReactNode; size?: 'product' | 'customer' | 'document';
 }) {
   const ref = useRef<HTMLElementTagNameMap['md-dialog']>(null);
   useLayoutEffect(() => {
     const dialog = ref.current!;
+    const trigger = document.activeElement;
     dialog.show();
+    return () => {
+      if (trigger instanceof HTMLElement && trigger !== document.body) {
+        requestAnimationFrame(() => {
+          if (trigger.isConnected && document.activeElement === document.body) trigger.focus();
+        });
+      }
+    };
   }, []);
   useLayoutEffect(() => {
     const dialog = ref.current!;
     dialog.addEventListener('closed', close);
     return () => dialog.removeEventListener('closed', close);
   }, [close]);
-  return <md-dialog ref={ref} aria-label={title}>
+  return <md-dialog ref={ref} class={size ? 'dialog-' + size : undefined} aria-label={title}>
     <div slot="headline">{title}</div>
     <div slot="content" className="dialog-content">{children}</div>
     <div slot="actions">{actions ?? <Button onClick={() => ref.current?.close()}>Close</Button>}</div>

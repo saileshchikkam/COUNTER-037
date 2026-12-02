@@ -1,11 +1,12 @@
 import { useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import type { Preview as VisiblePage } from './billing';
-import { IconButton } from './material';
+import { Button, IconButton } from './material';
 
-export function Preview({ page, loading, changePage, expanded, expand, idPrefix = '' }: {
+export function Preview({ page, loading, changePage, expanded, expand, idPrefix = '', directFit }: {
   page?: VisiblePage; loading: boolean; changePage: (page: number) => void; expanded?: boolean; expand?: () => void;
   idPrefix?: string;
+  directFit?: boolean;
 }) {
   const [fit, setFit] = useState('page');
   const [zoom, setZoom] = useState(1);
@@ -20,11 +21,12 @@ export function Preview({ page, loading, changePage, expanded, expand, idPrefix 
   const fitMenu = idPrefix + 'fit-menu';
   return <section className={'document-pane' + (expanded ? ' expanded' : '')} aria-label="Invoice preview">
       <div className="preview-tools">
+        {directFit ? <><Button onClick={() => show('page')}>Fit page</Button><Button onClick={() => show('width')}>Fit width</Button></> : <>
         <IconButton id={fitMenu} label="Preview fit options" icon="down" popup="menu" onClick={() => menu.current?.show()} />
         <md-menu ref={menu} anchor={fitMenu} positioning="fixed" aria-label="Fit invoice preview">
           <md-menu-item onClick={() => show('page')}><span slot="headline">Fit page</span></md-menu-item>
           <md-menu-item onClick={() => show('width')}><span slot="headline">Fit width</span></md-menu-item>
-        </md-menu>
+        </md-menu></>}
         <IconButton label="Zoom out" icon="minus" disabled={zoom <= 0.5} onClick={() => setZoom(v => Math.max(.5, v - .25))} />
         <IconButton label="Zoom in" icon="plus" disabled={zoom >= 3} onClick={() => setZoom(v => Math.min(3, v + .25))} />
         <IconButton label="Reset zoom" icon="reset" onClick={() => show('page')} />

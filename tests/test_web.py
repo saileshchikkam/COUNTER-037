@@ -383,3 +383,126 @@ class WebTests(unittest.TestCase):
         self.assertTrue(Store.validate_backup(mirror)['files'])
         self.api('restore', {'name': name})
         self.assertTrue(list(self.billing.recovery.iterdir()))
+
+    def test_v06_address_policy_keeps_multiline_drafts_and_blocks_unprintable_issuance(self):
+        draft = {**self.draft(), 'party': {**PARTY, 'address': '  4 Sample Road\r\nSector Two  '}}
+        self.api('save', draft)
+        self.assertEqual(self.store.get_draft(draft['id'])['party']['address'], '4 Sample Road\nSector Two')
+        self.assertIsNone(self.api('preview', {'record': draft, 'page': 0})['address_warning'])
+        overflow = {**draft, 'revision': 2, 'party': {**PARTY, 'address': '\n'.join(['Long locality line'] * 8)}}
+        self.api('save', overflow)
+        self.assertIn('approved invoice area', self.api('preview', {'record': overflow, 'page': 0})['address_warning'])
+        for endpoint in ('validate', 'finalize', 'export'):
+            self.assertEqual(self.call('api/' + endpoint, overflow)[0].status, 422)
+        self.assertIsNone(self.store.invoice(draft['id']))
+
+    def test_v06_mobile_identity_equivalence_without_automatic_merge(self):
+        def save(name, number):
+            return self.call('api/catalog-save', {'kind': 'customers', 'value': {**PARTY, 'name': name, 'mobile': number}})
+
+        self.assertEqual(save('Sample Buyer', '09999900000')[0].status, 200)
+        self.assertEqual(save('Sample Buyer', '+91 99999-00000')[0].status, 422)
+        self.assertEqual(save('Sample Buyer', '99999 00000')[0].status, 422)
+        self.assertEqual(save('Sample Buyer Two', '9999900000')[0].status, 200)
+        self.assertEqual(save('Sample Buyer', '+1 (202) 555-0137')[0].status, 200)
+        self.assertEqual(save('Bad Buyer', '+00 12345')[0].status, 422)
+        rows = self.api('catalog', {'kind': 'customers'})
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(sum(row['possible_duplicate'] for row in rows), 2)
+        self.assertEqual(len(self.api('suggest', {'kind': 'customers', 'field': 'mobile', 'query': '+919999900000'})), 2)
+        self.api('finalize', {**self.draft(), 'party': {**PARTY, 'name': 'Sample Buyer', 'mobile': '+91 99999-00000'}})
+        rows = self.api('catalog', {'kind': 'customers'})
+        self.assertEqual(sorted(row['total'] for row in rows), ['0', '0', '200000'])
+        buyer = next(row for row in rows if row['total'] == '200000')
+        self.api('catalog-save', {'kind': 'customers', 'id': buyer['id'],
+                                  'value': {**buyer, 'name': 'Example Renamed Buyer'}})
+        found = next(row for row in self.api('catalog', {'kind': 'customers'}) if row['id'] == buyer['id'])
+        self.assertEqual(found['total'], '200000')
+        self.assertEqual(found['history'], buyer['history'])
+
+    def test_v06_saved_pdf_uses_the_archive_and_can_recover_missing_pages(self):
+        draft = {**self.draft(), 'items': [item()] * 31}
+        issued = self.api('finalize', draft)['record']
+        key = issued['id']
+        original = self.api('export', issued)
+        self.assertIn(issued['number'], self.pdf_text(original))
+        page = self.api('book-document', {'id': key, 'page': 1})
+        self.assertEqual(page['page'], 1)
+        self.assertGreater(page['pages'], 1)
+        archive = self.root / issued['document']['location']
+        archive.unlink()
+        self.assertTrue(self.api('book-document', {'id': key, 'page': 0})['missing'])
+        self.assertEqual(self.api('book-document', {'id': key, 'page': 0, 'recover': True})['pages'], page['pages'])
+        self.assertEqual(self.store.invoice(key)['number'], issued['number'])
+        archive.write_bytes(b'test corrupt file')
+        response, problem = self.call('api/book-document', {'id': key, 'page': 0, 'recover': True})
+        self.assertEqual(response.status, 422)
+        self.assertIn('checksum', problem['error'])
+        self.assertEqual(archive.read_bytes(), b'test corrupt file')
+
+    def test_v06_xlsx_scope_includes_records_beyond_the_first_page_and_crosses_months(self):
+        month, year = 11, 2026
+        for _ in range(52):
+            draft = self.draft()
+            self.store.finalize({**draft, 'date': '2026-11-30'})
+        december = self.store.finalize({**self.draft(), 'date': '2026-12-01'})
+        params = {'year': year, 'month': month}
+        self.assertEqual(self.api('book-month', {**params, 'page': 2})['days'][0]['issued_count'], 52)
+        cases = [({}, 52, 'Invoice-Book-2026-11.xlsx', 10),
+                 ({'scope': 'daily', 'filters': {'from': '2026-11-30', 'to': '2026-11-30'}}, 52,
+                  'Daily-Sales-2026-11-30.xlsx', 10),
+                 ({'scope': 'range', 'filters': {'from': '2026-11-30', 'to': '2026-12-01'}}, 53,
+                  'Sales-2026-11-30-to-2026-12-01.xlsx', 10),
+                 ({'scope': 'filtered', 'filters': {'rate': '18'}}, 52, 'Invoice-Book-2026-11-Filtered.xlsx', 10),
+                 ({'scope': 'invoice', 'id': december['id']}, 1,
+                  "Invoice-" + december['number'].replace('/', '_') + '.xlsx', 3)]
+        ns = {'s': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'}
+        for scope, invoice_count, name, sheets in cases:
+            with self.subTest(name=name):
+                response, data = self.call('api/book-xlsx', {**params, **scope, 'page': 1})
+                self.assertEqual(response.status, 200)
+                self.assertEqual(int(response.getheader('Content-Length')), len(data))
+                self.assertEqual(response.getheader('Content-Type'), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+                self.assertIn(name, response.getheader('Content-Disposition'))
+                with ZipFile(BytesIO(data)) as book:
+                    self.assertIsNone(book.testzip())
+                    meta = ElementTree.fromstring(book.read('xl/workbook.xml'))
+                    self.assertEqual(len(meta.findall('.//s:sheet', ns)), sheets)
+                    register = ElementTree.fromstring(book.read(f'xl/worksheets/sheet{2 if sheets == 10 else 1}.xml'))
+                    self.assertEqual(len(register.findall('.//s:row', ns)), invoice_count + 1)
+
+    def test_v06_vault_secondary_failure_and_restore_missing_original(self):
+        invoice = self.api('finalize', self.draft())['record']
+        archive = self.root / invoice['document']['location']
+        original = archive.read_bytes()
+        backup = self.api('vault-backup')['name']
+        secondary = self.root.parent / 'secondary-failure'
+        secondary.mkdir()
+        self.api('vault-secondary', {'folder': str(secondary)})
+        secondary.rmdir()
+        response, issue = self.call('api/vault-backup')
+        self.assertEqual(response.status, 422)
+        self.assertIn('Primary copy was saved', issue['error'])
+        self.assertEqual(self.api('vault')['last']['name'], backup)
+        archive.unlink()
+        self.api('restore', {'name': backup})
+        self.assertEqual(archive.read_bytes(), original)
+        self.assertEqual(self.api('record', {'id': invoice['id'], 'issued': True, 'activate': False}), invoice)
+        safety = next(self.billing.recovery.iterdir())
+        self.assertTrue(Store.validate_backup(safety))
+
+    def test_v06_settings_persist_and_historic_profile_is_unchanged(self):
+        invoice = self.api('finalize', self.draft())['record']
+        archived = self.api('export', invoice)
+        self.api('profile', {**PROFILE, 'name': 'Example Updated Supplier', 'phone': '12345-67890',
+                             'bank': 'Example Updated Bank', 'terms': 'Example updated terms'})
+        self.api('theme', {'theme': 'dark'})
+        self.api('preferences-save', {'supply': '33', 'auto_pdf': False, 'start_number': 1})
+        with contextlib.closing(open_test_store(self.root, seed_private=False)) as reopened:
+            bridge = Billing(reopened)
+            self.assertEqual(bridge.initialize()['theme'], 'dark')
+            self.assertEqual(bridge.new()['supply'], '33')
+            self.assertFalse(bridge.preferences()['auto_pdf'])
+            self.assertEqual(reopened.profile()['name'], 'Example Updated Supplier')
+            self.assertEqual(reopened.invoice(invoice['id'])['profile'], PROFILE)
+            self.assertEqual(bridge.export(invoice)[0], archived)

@@ -58,9 +58,11 @@ def require(condition, message):
 
 
 def clean(value, limit, label):
-    require(isinstance(value, str) and len(value) <= limit, f'Check {label}. Maximum {limit} characters.')
+    require(isinstance(value, str), f'Check {label}. Enter text.')
+    value = value.replace('\r\n', '\n').replace('\r', '\n').strip()
+    require(len(value) <= limit, f'Check {label}. Maximum {limit} characters.')
     require(not any(ord(c) < 32 and c != '\n' for c in value), f'Check {label} for unsupported characters.')
-    return value.strip()
+    return value
 
 
 def normalize(record, fields):
@@ -95,14 +97,27 @@ def customer_type(identifier):
     return 'invalid'
 
 
+def mobile_key(value):
+    digits = ''.join(c for c in value if c in '0123456789')
+    if value.lstrip().startswith('+'):
+        if re.fullmatch(r'91[6-9]\d{9}', digits):
+            return digits[2:]
+        return '+' + digits
+    if re.fullmatch(r'0[6-9]\d{9}', digits):
+        return digits[1:]
+    return digits
+
+
 def validate_party(party):
     identifier = party['gstin']
     if identifier:
         require(customer_type(identifier) in ('b2b', 'uin'),
                 'Enter a valid GSTIN / UIN format.')
     if party['mobile']:
-        require(re.fullmatch(r'\+?[0-9 ()-]{7,21}', party['mobile']) and
-                7 <= sum(c.isdigit() for c in party['mobile']) <= 15, 'Enter a valid party mobile number.')
+        key = mobile_key(party['mobile'])
+        require(re.fullmatch(r'\+?[0-9 ()-]{7,22}', party['mobile']) and
+                re.fullmatch(r'(?:\+[1-9][0-9]{6,14}|[0-9]{7,15})', key),
+                'Enter a valid party mobile number.')
 
 
 def profile_data(record, *, complete=False):

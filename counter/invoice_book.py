@@ -4,7 +4,7 @@ from calendar import monthrange
 from datetime import date
 import json
 
-from .domain import RATES, calculate, clean, customer_type, require, tax_type
+from .domain import RATES, calculate, clean, customer_type, mobile_key, require, tax_type
 
 
 AMOUNTS = ('gross', 'taxable', 'tax', 'cgst', 'sgst', 'igst')
@@ -110,6 +110,12 @@ def month_records(store, data, *, export=False):
     last = date(year, month, monthrange(year, month)[1]).isoformat()
     filters = data.get('filters', {})
     start, finish = filters.get('from') or first, filters.get('to') or last
+    if export and data.get('scope') in ('daily', 'range'):
+        low, high = date.fromisoformat(start), date.fromisoformat(finish)
+        require(2000 <= low.year <= high.year <= 2099 and 0 <= (high - low).days < 366,
+                'Choose an export date range of up to 366 days.')
+        require(data['scope'] != 'daily' or low == high, 'Choose one date for a daily export.')
+        first, last = start, finish
     require(first <= start <= finish <= last and
             all(date.fromisoformat(day).isoformat() == day for day in (start, finish)),
             'Choose a date range within the selected month.')
@@ -140,16 +146,18 @@ def month_records(store, data, *, export=False):
             continue
         if query and not any(query in value.casefold() for value in
                              (row.get('number', ''), party['name'], party['gstin'], party['mobile'])):
-            if not mobile_query or digits not in ''.join(c for c in party['mobile'] if c.isdigit()):
+            if not mobile_query or (digits not in ''.join(c for c in party['mobile'] if c.isdigit())
+                                    and mobile_key(query) != mobile_key(party['mobile'])):
                 continue
         matched.append(row)
     if export:
         return matched
     daily = {}
     for row in matched:
-        day = daily.setdefault(row['date'], dict(date=row['date'], count=0, gross=0))
+        day = daily.setdefault(row['date'], dict(date=row['date'], count=0, issued_count=0, gross=0))
         day['count'] += 1
         if row['status'] == 'issued':
+            day['issued_count'] += 1
             day['gross'] += row['gross']
     page_count = max(1, (len(matched) + PAGE_SIZE - 1) // PAGE_SIZE)
     page = min(page, page_count)

@@ -16,7 +16,7 @@ type RecordBase = { id: string; date: string; supply: string; reverse: boolean; 
 export type Draft = RecordBase & { revision: number; edit_index: number; entry: Partial<Entry> };
 export type Issued = RecordBase & { number: string; result: Result; profile: Profile; document: { status: string } };
 export type Invoice = Draft | Issued;
-export type Preview = { page: number; pages: number; image: string; result: Result };
+export type Preview = { page: number; pages: number; image: string; result: Result; address_warning?: string | null };
 export type Theme = 'light' | 'dark';
 export type Initial = { profile: Profile; states: Record<string, string>; record: Invoice; theme: Theme; preview: Preview; saved: boolean;
   preferences: { supply: string; auto_pdf: boolean; start_number: number } };

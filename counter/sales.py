@@ -52,7 +52,15 @@ def reports(store, data):
 
 def workbook(store, data):
     import xlsxwriter
-    rows = month_records(store, data, export=True)
+    selected = None
+    if data.get('scope') == 'invoice':
+        invoice = store.invoice(data['id'])
+        require(invoice is not None, 'That issued invoice no longer exists.')
+        selected = next(row for row in invoice_rows(store, invoice['date'], invoice['date']) if row['id'] == invoice['id'])
+        selected['customer'] = customer_type(selected['party']['gstin'])
+        rows = [selected]
+    else:
+        rows = month_records(store, data, export=True)
     issued = [row for row in rows if row['status'] == 'issued']
     stream = BytesIO()
     with xlsxwriter.Workbook(stream, {'in_memory': True, 'strings_to_formulas': False, 'strings_to_urls': False}) as book:
@@ -91,26 +99,19 @@ def workbook(store, data):
 
         columns = ['Date', 'Invoice', 'Party', 'GSTIN / UIN', 'Mobile', 'Customer class', 'Tax type', 'Status',
                    'Gross sales', 'Taxable value', 'Included GST']
-        totals = summary(issued)
-        sheet('Monthly Summary', ['Period', 'Issued invoices', 'Exported records', 'Gross sales', 'Taxable value', 'Included GST'],
-              [[f"{data['year']}-{data['month']:02}", totals['count'], len(rows), *amounts(totals, 'gross', 'taxable', 'tax')]])
-        sheet('All Invoices', columns, map(details, rows))
-
         def products():
-            for row in issued:
+            for row in ([selected] if selected else issued):
                 invoice = store.invoice(row['id'])
                 for line, amount in zip(invoice['items'], invoice['result']['lines']):
                     yield [date.fromisoformat(row['date']), row['number'], line['description'], line['hsn'], line['rate'],
                            Decimal(line['quantity']), line['unit'], Decimal(line['price']), Decimal(amount) / 100]
 
-        sheet('Product Details', ['Date', 'Invoice', 'Product', 'HSN / SAC', 'GST rate', 'Quantity', 'Unit',
-                                  'Unit price incl. GST', 'Line gross'], products())
-        sheet('Customer Sales', columns, (details(row) for row in issued if row['customer'] == 'b2c'))
-        sheet('Business Sales', columns, (details(row) for row in issued if row['customer'] == 'b2b'))
+        product_columns = ['Date', 'Invoice', 'Product', 'HSN / SAC', 'GST rate', 'Quantity', 'Unit',
+                           'Unit price incl. GST', 'Line gross']
         tax_columns = ['Date', 'Invoice', 'GST rate', 'Gross sales', 'Taxable value', 'CGST', 'SGST', 'IGST', 'Included GST']
 
         def taxes(rate=None, kind=None):
-            for row in issued:
+            for row in ([selected] if selected else issued):
                 if kind and row['tax_type'] != kind:
                     continue
                 for group in row['tax_snapshot'].values():
@@ -118,11 +119,44 @@ def workbook(store, data):
                         yield [date.fromisoformat(row['date']), row['number'], group['rate'],
                                *amounts(group, 'gross', 'taxable', 'cgst', 'sgst', 'igst', 'tax')]
 
-        for rate in (5, 18):
-            sheet(f'GST {rate}%', tax_columns, taxes(rate=rate))
-        sheet('CGST and SGST', tax_columns, taxes(kind='intrastate'))
-        sheet('IGST', tax_columns, taxes(kind='interstate'))
-        sheet('Daily Summary', ['Date', 'Issued invoices', 'Gross sales', 'Taxable value', 'Included GST'],
-              ([date.fromisoformat(row['date']), row['count'], *amounts(row, 'gross', 'taxable', 'tax')]
-               for row in periods(issued, 10)))
+        if selected:
+            sheet('Invoice', columns, [details(selected)])
+            sheet('Product Details', product_columns, products())
+            sheet('GST Breakdown', tax_columns, taxes())
+        else:
+            totals = summary(issued)
+            split = gst_breakdown(issued)[-1]
+            filters = data.get('filters', {})
+            period = f"{data['year']}-{data['month']:02}"
+            low, high = filters.get('from') or period, filters.get('to') or period
+            sheet('Monthly Summary', ['From', 'To', 'Issued invoices', 'Exported records', 'Gross sales',
+                                      'Taxable value', 'Included GST', 'CGST', 'SGST', 'IGST'],
+                  [[low, high, totals['count'], len(rows), *amounts(totals, 'gross', 'taxable', 'tax'),
+                    *amounts(split, 'cgst', 'sgst', 'igst')]])
+            sheet('All Invoices', columns, map(details, rows))
+            book.get_worksheet_by_name('All Invoices').activate()
+            sheet('Product Details', product_columns, products())
+            sheet('Customer Sales', columns, (details(row) for row in issued if row['customer'] == 'b2c'))
+            sheet('Business Sales', columns, (details(row) for row in issued if row['customer'] == 'b2b'))
+            for rate in (5, 18):
+                sheet(f'GST {rate}%', tax_columns, taxes(rate=rate))
+            sheet('CGST and SGST', tax_columns, taxes(kind='intrastate'))
+            sheet('IGST', tax_columns, taxes(kind='interstate'))
+            sheet('Daily Summary', ['Date', 'Issued invoices', 'Gross sales', 'Taxable value', 'Included GST'],
+                  ([date.fromisoformat(row['date']), row['count'], *amounts(row, 'gross', 'taxable', 'tax')]
+                   for row in periods(issued, 10)))
     return stream.getvalue()
+
+
+def workbook_filename(store, data):
+    scope = data.get('scope')
+    if scope == 'invoice':
+        invoice = store.invoice(data['id'])
+        require(invoice is not None, 'That issued invoice no longer exists.')
+        return f"Invoice-{invoice['number'].replace('/', '_')}.xlsx"
+    if scope == 'daily':
+        return f"Daily-Sales-{data['filters']['from']}.xlsx"
+    if scope == 'range':
+        return f"Sales-{data['filters']['from']}-to-{data['filters']['to']}.xlsx"
+    suffix = '-Filtered' if scope == 'filtered' else ''
+    return f"Invoice-Book-{data['year']}-{data['month']:02}{suffix}.xlsx"

@@ -1,5 +1,5 @@
+.studio.book-page { height: auto; min-height: 100dvh; display: block; }
 .invoice-book {
-  overflow: auto;
   width: min(calc(100% - 2 * var(--outer-x)), var(--workspace-width));
   margin: 0 auto;
   padding-block: 18px 32px;
@@ -41,20 +41,38 @@
 .book-metrics dl { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
 .book-metrics dt { color: var(--md-sys-color-on-surface-variant); font-size: 14px; }
 .book-metrics dd { font-size: 19px; font-weight: 650; overflow-wrap: anywhere; }
-.book-filter-fields { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
-.book-filter-fields > :first-child { grid-column: span 2; }
+.book-filter-toolbar {
+  display: grid;
+  grid-template-columns: minmax(210px, 2fr) minmax(120px, 1fr) auto auto;
+  gap: 8px;
+  align-items: center;
+}
+.book-filter-fields { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; padding-top: 8px; }
+.book-more-filters summary { cursor: pointer; color: var(--md-sys-color-on-surface-variant); }
+.book-filtered { padding-inline: 8px; color: var(--md-sys-color-on-surface-variant); }
 .book-breakdown table, .book-records { font-variant-numeric: tabular-nums; }
 .book-breakdown tfoot { background: var(--md-sys-color-surface-container-low); font-weight: 650; }
-.book-records { min-width: 900px; background: var(--md-sys-color-surface-container-lowest); }
-.book-records td:nth-child(3), .book-records td:nth-child(7) { white-space: nowrap; }
+.book-records { width: 100%; background: var(--md-sys-color-surface-container-lowest); }
+.book-records td { overflow-wrap: anywhere; }
+.book-records td:nth-child(5) { white-space: nowrap; }
+.book-records tbody > tr:not(.book-day) { cursor: pointer; }
+.book-row-actions, .book-day-summary { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.book-row-actions md-text-button { white-space: nowrap; }
+.book-day-summary > md-text-button { margin-inline-start: auto; }
 .book-day span { margin-inline-start: 6px; font-weight: 400; }
 .book-pagination { justify-content: flex-end; }
 .book-message { padding: 10px 0; }
 .book-message[role="alert"] { color: var(--md-sys-color-error); }
-.book-preview { height: min(66vh, 780px); }
+md-dialog.dialog-document {
+  width: min(88vw, 1200px);
+  max-width: min(88vw, 1200px);
+  min-width: 0;
+  max-height: calc(100dvh - 24px);
+}
+.dialog-document [slot="actions"] { flex-wrap: wrap; }
+.dialog-document .dialog-content { min-width: 0; }
+.book-preview { height: min(65dvh, 820px); min-height: 200px; }
 .book-preview .document-pane { height: 100%; }
-.book-export { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-.book-export md-outlined-select { width: min(100%, 225px); }
 details.book-breakdown > summary { cursor: pointer; font-weight: 650; }
 details.book-breakdown > .book-breakdown { padding: 6px 0 0; border: 0; }
 details.book-breakdown .book-breakdown h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
@@ -62,8 +80,30 @@ details.book-breakdown .book-breakdown h2 { position: absolute; width: 1px; heig
 @media (max-width: 840px) {
   .book-months { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .book-filter-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .book-filter-toolbar { grid-template-columns: 1fr minmax(115px, .65fr); }
+  .book-filter-toolbar > :nth-last-child(-n + 2) { justify-self: start; }
+  .book-records thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .book-records :is(tbody, .book-day, .book-day th) { display: block; }
+  .book-records tbody > tr:not(.book-day) {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    padding: 5px 8px;
+    border-bottom: 1px solid var(--md-sys-color-outline-variant);
+  }
+  .book-records td { border: 0; padding: 4px; min-width: 0; }
+  .book-records td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    font-size: 12px;
+    color: var(--md-sys-color-on-surface-variant);
+  }
+  .book-records td:last-child { grid-column: 1 / -1; }
 }
 @media (max-width: 580px) {
   .book-months, .book-filter-fields, .book-metrics dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .book-months h2 { font-size: 18px; }
+  .book-filter-toolbar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .book-filter-toolbar > :first-child { grid-column: 1 / -1; }
+  .book-records tbody > tr:not(.book-day) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  md-dialog.dialog-document { width: calc(100vw - 20px); max-width: calc(100vw - 20px); }
 }

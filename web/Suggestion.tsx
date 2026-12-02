@@ -7,6 +7,7 @@ import { Field } from './material';
 export type CatalogProduct = Item & { id: string; last_price?: string; last_used?: string; usage?: number;
   category?: string; aliases?: string; archived?: boolean };
 export type CatalogCustomer = Party & { id: string; archived?: boolean; customer_type?: string; total?: string;
+  possible_duplicate?: boolean; history_ambiguous?: boolean;
   last_purchase?: string; history?: { id: string; number: string; issue_date: string; gross: string }[] };
 
 export function Suggestion<T extends CatalogProduct | CatalogCustomer>({ kind, field, choose, describe, ...props }:

@@ -378,7 +378,7 @@ function Studio({ initial }: { initial: Initial }) {
   const toolPages: [string, string][] = [['/data-vault', 'Data Vault'], ['/settings', 'Settings']];
   const adjustSplit = (value: number) => setSplit(Math.max(42, Math.min(70, value)));
 
-  return <div className={'studio' + (expanded ? ' preview-expanded' : '')}>
+  return <div className={'studio' + (expanded ? ' preview-expanded' : '') + (route ? ' book-page' : '')}>
     <a className="skip" href={studioPage ? '#billing-editor' : route ? '#invoice-book-content' : '#page-content'}>
       {studioPage ? 'Skip to invoice editor' : 'Skip to page content'}
     </a>
@@ -424,7 +424,8 @@ function Studio({ initial }: { initial: Initial }) {
       : <>
     <main ref={workspace} className="workspace" style={{ '--editor-width': split + '%' } as CSSProperties}>
       <Editor record={record} supplierState={profile.state} states={supplyStates} result={issued ? record.result : page?.result} busy={busy} error={entryError}
-        update={update} actions={{ findCustomer, saveCustomer, findProduct, saveProduct, chooseCustomer, chooseProduct, add, edit, remove, move, duplicate, increment, clear }} />
+        addressWarning={page?.address_warning} update={update}
+        actions={{ findCustomer, saveCustomer, findProduct, saveProduct, chooseCustomer, chooseProduct, add, edit, remove, move, duplicate, increment, clear }} />
       <div className="splitter" role="separator" aria-label="Resize invoice editor" aria-controls="billing-editor"
         aria-orientation="vertical" aria-valuemin={42} aria-valuemax={70} aria-valuenow={split} tabIndex={0}
         onPointerDown={event => { event.currentTarget.setPointerCapture(event.pointerId); }}

@@ -5,7 +5,7 @@ import json
 import unicodedata
 from uuid import uuid4
 
-from .domain import clean, customer_type, item_data, party_data, require, validate_party
+from .domain import clean, customer_type, item_data, mobile_key, party_data, require, validate_party
 
 
 def normalized(value):
@@ -24,7 +24,7 @@ def customer_key(value):
     if value['gstin']:
         return ('registration', value['gstin'])
     if value['name'] and value['mobile']:
-        return ('contact', normalized(value['name']), digits(value['mobile']))
+        return ('contact', normalized(value['name']), mobile_key(value['mobile']))
 
 
 def entries(store, kind):
@@ -48,7 +48,16 @@ def save(store, kind, data, key=None):
         validate_party(value)
         require(value['name'], 'Enter a customer name.')
         identity = customer_key(value)
-        duplicates = [row for row in rows if identity and customer_key(row) == identity and row['id'] != key]
+        duplicates = [row for row in rows if identity and customer_key(row) == identity and row['id'] != key
+                      and (not old or customer_key(old) != identity)]
+        aliases = {tuple(alias) for alias in old.get('past_identities', [])}
+        previous = customer_key(old) if old else None
+        if previous and previous != identity and not any(
+            row['id'] != key and not row.get('archived') and customer_key(row) == previous for row in rows
+        ):
+            aliases.add(previous)
+        if aliases:
+            value['past_identities'] = sorted(aliases)
     require(not duplicates, 'This catalog entry already exists. Open it to edit or reactivate it.')
     value['archived'] = bool(old.get('archived'))
     key = key or str(uuid4())
@@ -100,7 +109,8 @@ def suggestions(store, kind, query, field):
         keys = (field,) if field in ('name', 'mobile', 'gstin', 'address') else ('name', 'mobile', 'gstin')
         if query:
             rows = [row for row in rows if any(query in normalized(row[key]) for key in keys) or
-                    ('mobile' in keys and digits(query) and digits(query) in digits(row['mobile']))]
+                        ('mobile' in keys and digits(query) and
+                         (digits(query) in digits(row['mobile']) or mobile_key(query) == mobile_key(row['mobile'])))]
     return rows[:8]
 
 
@@ -108,6 +118,9 @@ def directory(store, kind):
     rows = entries(store, kind)
     if kind == 'products':
         return rows
+    active_phones = Counter(mobile_key(row['mobile']) for row in rows if row['mobile'] and not row.get('archived'))
+    active_identities = Counter(customer_key(row) for row in rows if not row.get('archived'))
+    past_claims = Counter(tuple(alias) for row in rows if not row.get('archived') for alias in row.get('past_identities', []))
     histories = {}
     for invoice in store.db.execute("""
         SELECT i.id,i.number,i.issue_date,i.party,i.gross FROM invoices i
@@ -118,7 +131,14 @@ def directory(store, kind):
         if identity:
             histories.setdefault(identity, []).append(dict(invoice))
     for row in rows:
-        history = histories.get(customer_key(row), [])
+        identity = customer_key(row)
+        row['possible_duplicate'] = bool(row['mobile'] and not row.get('archived') and active_phones[mobile_key(row['mobile'])] > 1)
+        row['history_ambiguous'] = bool(identity and active_identities[identity] > 1)
+        keys = set() if row['history_ambiguous'] else {identity}
+        keys.update(alias for alias in map(tuple, row.get('past_identities', []))
+                    if not active_identities[alias] and past_claims[alias] == 1)
+        history = sorted((invoice for key in keys for invoice in histories.get(key, [])),
+                         key=lambda invoice: (invoice['issue_date'], invoice['number']), reverse=True)
         row['customer_type'] = customer_type(row['gstin'])
         row['total'] = str(sum(invoice['gross'] for invoice in history))
         row['last_purchase'] = history[0]['issue_date'] if history else ''

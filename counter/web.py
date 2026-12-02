@@ -14,15 +14,17 @@ import sqlite3
 import sys
 from uuid import uuid4
 
-from PySide6.QtCore import QBuffer, QIODevice, QLockFile
+from PySide6.QtCore import QBuffer, QIODevice, QLockFile, QSize
 from PySide6.QtGui import QGuiApplication, QImage, QPainter
+from PySide6.QtPdf import QPdfDocument
 
 from .document import HEIGHT, WIDTH, Document, export_pdf, render, write_pdf
-from .domain import STATES, BillingError, draft_data, final_values, item_data, new_draft, require
+from .domain import STATES, TEMPLATE, BillingError, draft_data, final_values, item_data, new_draft, party_data, require
+from . import invoice_layout
 from .fonts import load_fonts
 from . import catalog
 from .invoice_book import month_records, months
-from .sales import reports, workbook
+from .sales import reports, workbook, workbook_filename
 from .vault import Vault
 from .storage import Store
 
@@ -34,7 +36,17 @@ APP_DATA = Path(os.environ['LOCALAPPDATA']) / 'COUNTER-037' if 'LOCALAPPDATA' in
 DEFAULT_PORT = 3037
 TEST_SERIES = 'TST'
 TEST_SETTING = 'phase_01b_test_data'
+ADDRESS_WARNING = 'The recipient address exceeds the approved invoice area. Shorten it or remove extra line breaks before issuing or exporting.'
 MAX_BODY = 800_000
+
+
+def party_address_fits(value):
+    if not value:
+        return True
+    # Match the approved recipient field at the renderer's minimum text size.
+    scale = invoice_layout.FONT_SCALE
+    _, height = invoice_layout.wrapped_layout(value, 256 * scale, invoice_layout.face(6.5), invoice_layout.LEFT_ALIGN)
+    return height <= 20 * scale
 AMOUNTS = ('gross', 'taxable', 'tax', 'cgst', 'sgst', 'igst')
 
 
@@ -59,10 +71,14 @@ def document_image(document, requested_page):
         render(painter, document, page)
     finally:
         painter.end()
+    return {'page': page, 'pages': len(document.pages), 'image': png_data(image)}
+
+
+def png_data(image):
     buffer = QBuffer()
     buffer.open(QIODevice.OpenModeFlag.WriteOnly)
     require(image.save(buffer, 'PNG'), 'Could not render the invoice preview.')
-    return {'page': page, 'pages': len(document.pages), 'image': b64encode(bytes(buffer.data())).decode('ascii')}
+    return b64encode(bytes(buffer.data())).decode('ascii')
 
 
 def open_test_store(root, *, seed_private=True):
@@ -124,13 +140,41 @@ class Billing:
 
     def preview(self, data):
         document = self.document(data['record'])
-        return {**document_image(document, data['page']), 'result': wire_result(document.result)}
+        warning = None if document.issued or party_address_fits(document.data['party']['address']) else ADDRESS_WARNING
+        return {**document_image(document, data['page']), 'result': wire_result(document.result), 'address_warning': warning}
 
     def archive(self, invoice):
+        existing = self.store.archived_document(invoice)
+        if existing:
+            return existing
+        require(invoice['template_version'] in (TEMPLATE, 'v1.2-provisional'),
+                'The original PDF is missing and its historical template is unavailable.')
         return self.store.archive(invoice, lambda path: write_pdf(path, Document.from_data(invoice, testing=True)))
+
+    def saved_page(self, data):
+        invoice = self.store.invoice(data['id'])
+        require(invoice is not None, 'That issued invoice no longer exists.')
+        path = self.store.archived_document(invoice)
+        if not path and data.get('recover') is True:
+            path = self.archive(invoice)
+        if not path:
+            return {'missing': True}
+        pdf = QPdfDocument()
+        try:
+            require(pdf.load(str(path)) == QPdfDocument.Error.None_ and pdf.pageCount(),
+                    'The archived PDF could not be read. Verify the original backup.')
+            page = min(max(0, data['page']), pdf.pageCount() - 1)
+            image = pdf.render(page, QSize(WIDTH, HEIGHT))
+            require(not image.isNull(), 'The archived PDF page could not be rendered.')
+            return {'page': page, 'pages': pdf.pageCount(), 'image': png_data(image),
+                    'result': wire_result(invoice['result'])}
+        finally:
+            pdf.close()
 
     def finalize(self, record):
         require(self.store.profile()['series'] == TEST_SERIES, 'The testing invoice series must be TST.')
+        if not self.store.invoice(record['id']):
+            require(party_address_fits(party_data(record['party'])['address']), ADDRESS_WARNING)
         invoice = self.store.finalize(record)
         try:
             self.archive(invoice)
@@ -140,11 +184,13 @@ class Billing:
         return {'record': wire_record(self.store.invoice(invoice['id']))}
 
     def export(self, record):
+        if record.get('number'):
+            invoice = self.store.invoice(record['id'])
+            require(invoice is not None, 'That issued invoice no longer exists.')
+            return self.archive(invoice).read_bytes(), f"COUNTER-037-TEST-{invoice['number'].replace('/', '_')}.pdf"
         document = self.document(record)
-        name = document.data['number'].replace('/', '_') if document.issued else document.data['id'][:8]
-        filename = f'COUNTER-037-TEST-{name}.pdf'
-        if document.issued:
-            return self.archive(document.data).read_bytes(), filename
+        require(party_address_fits(document.data['party']['address']), ADDRESS_WARNING)
+        filename = f"COUNTER-037-TEST-{document.data['id'][:8]}.pdf"
         output = self.store.root / 'exports'
         output.mkdir(exist_ok=True)
         destination = output / filename
@@ -249,6 +295,8 @@ class Billing:
                 return months(store, data['year'])
             case 'book-month':
                 return month_records(store, data)
+            case 'book-document':
+                return self.saved_page(data)
             case 'book-delete-draft':
                 require(type(data['revision']) is int, 'Refresh the Invoice Book before deleting.')
                 store.discard(data['id'], data['revision'])
@@ -283,6 +331,7 @@ class Billing:
                 store.set_setting('web_theme', data['theme'])
                 return {}
             case 'validate':
+                require(party_address_fits(party_data(data['party'])['address']), ADDRESS_WARNING)
                 return wire_result(final_values(data, store.profile())[2])
             case 'finalize':
                 return self.finalize(data)
@@ -370,9 +419,10 @@ class Handler(BaseHTTPRequestHandler):
                 pdf, filename = self.server.billing.export(data)
                 self.reply(200, pdf, 'application/pdf', filename=filename)
             elif action == 'book-xlsx':
-                content = workbook(self.server.billing.store, data)
+                store = self.server.billing.store
+                content = workbook(store, data)
                 self.reply(200, content, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-                           filename=f"Invoice-Book-{data['year']}-{data['month']:02}.xlsx")
+                           filename=workbook_filename(store, data))
             else:
                 self.reply_json(200, self.server.billing.action(action, data))
         except BillingError as error:

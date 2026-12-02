@@ -320,15 +320,28 @@ class Store:
         return [(row['id'], row['number'], row['issue_date'], json.loads(row['party'])['name']) for row in
                 self.db.execute('SELECT id,number,issue_date,party FROM invoices ORDER BY finalized DESC')]
 
+    def archived_document(self, invoice):
+        previous = invoice['document']
+        if previous['status'] != 'ready':
+            return None
+        path = self.safe_document(self.root, previous['location'])
+        if not path.is_file():
+            return None
+        require(file_hash(path) == previous['checksum'],
+                'The archived PDF failed its checksum. Restore a verified backup before opening it.')
+        return path
+
     def archive(self, invoice, generate):
         key = invoice['id']
-        relative = Path('invoices', invoice['year'], invoice['date'][:7], invoice['number'].replace('/', '_') + '.pdf')
+        current = self.invoice(key)
+        existing = self.archived_document(current)
+        if existing:
+            return existing
+        relative = Path(current['document']['location'] or
+                        Path('invoices', invoice['year'], invoice['date'][:7], invoice['number'].replace('/', '_') + '.pdf'))
         target = self.safe_document(self.root, relative.as_posix())
         temporary = target.with_name(f'.{key}.tmp')
         try:
-            previous = self.invoice(key)['document']
-            if previous['status'] == 'ready' and target.is_file() and file_hash(target) == previous['checksum']:
-                return target
             target.parent.mkdir(parents=True, exist_ok=True)
             generate(temporary)
             require(temporary.is_file() and temporary.stat().st_size > 100, 'PDF generation produced an empty document.')
@@ -341,10 +354,11 @@ class Store:
             return target
         except (OSError, ValueError, RuntimeError):
             temporary.unlink(missing_ok=True)
-            self.db.execute('UPDATE documents SET status=\'failed\',updated=? WHERE invoice_id=?', (now(), key))
+            if current['document']['status'] != 'ready':
+                self.db.execute('UPDATE documents SET status=\'failed\',updated=? WHERE invoice_id=?', (now(), key))
             raise
 
-    def backup(self, directory):
+    def backup(self, directory, *, missing_from=None):
         destination = Path(directory).resolve()
         key = datetime.now().strftime('COUNTER-037-%Y%m%d-%H%M%S-') + uuid4().hex[:6]
         target = destination / key
@@ -359,6 +373,8 @@ class Store:
                 ready = copy.execute('SELECT location,checksum FROM documents WHERE status=\'ready\'').fetchall()
             for row in ready:
                 source = self.safe_document(self.root, row['location'])
+                if not source.is_file() and missing_from:
+                    source = self.safe_document(missing_from, row['location'])
                 require(source.is_file() and file_hash(source) == row['checksum'], 'An archived invoice is missing or damaged. Regenerate it before backup.')
                 output = staging / row['location']
                 output.parent.mkdir(parents=True, exist_ok=True)
@@ -416,7 +432,7 @@ class Store:
             sequences = {(year, series): ordinal for year, series, ordinal in copy.execute('SELECT * FROM invoice_sequences')}
             require(all(sequences.get((year, series), 0) >= ordinal for year, series, ordinal in
                         self.db.execute('SELECT * FROM invoice_sequences')), 'This backup would move an invoice sequence backwards.')
-        safety = self.backup(recovery_directory)
+        safety = self.backup(recovery_directory, missing_from=source)
         installed = []
         try:
             for name, checksum in manifest['files'].items():

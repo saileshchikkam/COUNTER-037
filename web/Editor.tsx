@@ -8,13 +8,14 @@ import type { CatalogCustomer, CatalogProduct } from './Suggestion';
 
 const partyFields: { key: keyof Party; name: string; max: number; type?: 'textarea'; mode?: 'tel' }[] = [
   { key: 'name', name: 'Party name', max: 100 },
-  { key: 'address', name: 'Address', max: 240, type: 'textarea' },
   { key: 'mobile', name: 'Party mobile number', max: 22, mode: 'tel' },
   { key: 'gstin', name: 'GSTIN / UIN', max: 15 },
+  { key: 'address', name: 'Address', max: 240, type: 'textarea' },
 ];
 
-export function Editor({ record, supplierState, states, result, busy, error, update, actions }: {
+export function Editor({ record, supplierState, states, result, busy, error, addressWarning, update, actions }: {
   record: Invoice; supplierState: string; states: SelectOption[]; result?: Result; busy: boolean; error?: string;
+  addressWarning?: string | null;
   update: (patch: Partial<Draft>) => void;
   actions: { findCustomer: () => void; saveCustomer: () => void; findProduct: () => void; saveProduct: () => void;
     chooseCustomer: (value: CatalogCustomer) => void; chooseProduct: (value: CatalogProduct) => void;
@@ -57,7 +58,8 @@ export function Editor({ record, supplierState, states, result, busy, error, upd
           {partyFields.map(({ key, name, max, type, mode }) => <Suggestion<CatalogCustomer> key={key}
             kind="customers" field={key} id={'party-' + key} label={name} choose={actions.chooseCustomer}
             describe={value => [value.name, [value.mobile, value.gstin, value.address].filter(Boolean).join(' · ')]}
-            className={key === 'address' ? 'party-address' : undefined}
+            className={key === 'address' ? 'party-address' : undefined} rows={key === 'address' ? 3 : undefined}
+            error={key === 'address' ? addressWarning ?? undefined : undefined}
             value={record.party[key]} readOnly={issued || busy} max={max} type={type} mode={mode}
             onValue={value => update({ party: { ...record.party, [key]: value } })} />)}
         </div>

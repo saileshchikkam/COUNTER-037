@@ -113,6 +113,7 @@ md-dialog {
 .invoice-fields, .party-fields, .product-fields, .price-fields { display: grid; gap: 10px; align-items: end; }
 .invoice-fields { grid-template-columns: minmax(123px, 1fr) minmax(137px, 1fr) minmax(173px, 1.3fr) minmax(123px, 1fr); }
 .party-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.party-address { grid-column: 1 / -1; }
 .product-fields { grid-template-columns: minmax(0, 1fr) minmax(135px, .55fr) minmax(138px, 150px); }
 .price-fields { grid-template-columns: minmax(65px, .5fr) minmax(75px, .65fr) minmax(108px, 1fr) minmax(146px, 1.25fr); }
 .rate-options { padding: 0; margin: 0; border: 0; min-width: 0; }

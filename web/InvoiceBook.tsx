@@ -16,7 +16,7 @@ const dateFormat = new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'sh
 const taxOptions: SelectOption[] = [['', 'All'], ...Object.entries(taxLabels) as SelectOption[]];
 const classifications = { b2c: 'Retail / B2C', b2b: 'Business / B2B', uin: 'UIN holder', invalid: 'Invalid GSTIN / UIN' };
 const statuses = { issued: 'Issued', draft: 'Draft', voided: 'Voided (test)' };
-const baseFilters = { tax_type: '', customer: '', rate: '', status: '', from: '', to: '', query: '' };
+const baseFilters = { tax_type: '', customer: '', rate: '', status: 'issued', from: '', to: '', query: '' };
 type Filters = typeof baseFilters;
 type Row = { id: string; revision?: number; number?: string; date: string; party: Party; gross: string;
   tax_type: TaxType; customer: keyof typeof classifications; status: keyof typeof statuses;
@@ -25,7 +25,7 @@ type Year = { years: number[]; months: { month: number; count: number; gross: st
 type Totals = { count: number; gross: string; taxable: string; tax: string };
 type GstRow = Omit<Totals, 'count'> & { rate: number | null; lines: number; cgst: string; sgst: string; igst: string };
 type Month = { monthly: Totals; filtered: Totals; count: number; gst: GstRow[]; page: number; page_count: number;
-  days: { date: string; count: number; gross: string; records: Row[] }[] };
+  days: { date: string; count: number; issued_count: number; gross: string; records: Row[] }[] };
 type Confirm = { kind: 'delete' | 'void'; row: Row };
 export type BookRoute = { year: number; month?: number };
 type Navigate = (path: string) => void;
@@ -57,12 +57,12 @@ function useData<T>(action: string, request: string) {
   useEffect(() => {
     const controller = new AbortController();
     void api<T>(action, JSON.parse(request), { signal: controller.signal })
-      .then(data => setResult({ request, data }))
+      .then(data => { if (!controller.signal.aborted) setResult({ request, data }); })
       .catch(error => { if (!controller.signal.aborted) setResult({ request, error: errorMessage(error) }); });
     return () => controller.abort();
   }, [action, request, revision]);
   const reload = () => { setResult(undefined); setRevision(value => value + 1); };
-  return { data: result?.request === request ? result.data : undefined,
+  return { data: result?.request === request ? result.data : undefined, latest: result?.data,
     error: result?.request === request ? result.error : undefined, reload };
 }
 
@@ -101,9 +101,9 @@ function YearView({ year, navigate }: { year: number; navigate: Navigate }) {
   </>;
 }
 
-function Metrics({ title, values, children }: { title: string; values: Totals; children?: ReactNode }) {
+function Metrics({ title, values, children, compact }: { title: string; values: Totals; children?: ReactNode; compact?: boolean }) {
   return <section className="book-metrics" aria-label={title}>
-    <h2>{title}</h2>
+    <h2 className={compact ? 'sr-only' : undefined}>{title}</h2>
     {children}
     <dl>
       <div><dt>Issued invoices</dt><dd>{values.count}</dd></div>
@@ -154,14 +154,35 @@ function RowActions({ row, busy, onAction }: { row: Row; busy: boolean; onAction
 
 function DocumentDialog({ row, invoice, close }: { row: Row; invoice: Invoice; close: () => void }) {
   const [number, setNumber] = useState(0);
-  const { data, error, reload } = useData<Page>('preview', JSON.stringify({ record: invoice, page: number }));
-  return <Dialog title={row.number ?? 'Invoice preview'} close={close}>
+  const [recover, setRecover] = useState(false);
+  const [issue, setIssue] = useState('');
+  const [working, setWorking] = useState(false);
+  const { data, error, reload } = useData<Page & { missing?: boolean }>('book-document',
+    JSON.stringify({ id: invoice.id, page: number, recover }));
+  const run = async (operation: () => Promise<void>) => {
+    setIssue('');
+    setWorking(true);
+    try { await operation(); } catch (problem) { setIssue(errorMessage(problem)); }
+    finally { setWorking(false); }
+  };
+  const ready = !!data && !data.missing && !working;
+  return <Dialog title={row.number ?? 'Invoice preview'} size="document" close={close} actions={<>
+    <Button onClick={close}>Close invoice</Button>
+    <Button kind="outlined" disabled={!ready} onClick={() => void run(() => download(invoice))}>Download PDF</Button>
+    <Button kind="outlined" disabled={!ready} onClick={() => void run(() => openPrintable(Promise.resolve(invoice)))}>Open printable PDF</Button>
+    <Button disabled={working} onClick={() => void run(() => downloadFile('book-xlsx', { scope: 'invoice', id: invoice.id }, 'Invoice.xlsx'))}>
+      Export invoice XLSX
+    </Button>
+  </>}>
     {row.status === 'voided' && <p>Voided locally for testing. {row.void_reason}</p>}
     {row.original_number && <p>Linked correction for {row.original_number}</p>}
-    <div className="book-preview">
-      {error ? <ResultState error={error} reload={reload} />
-        : <Preview idPrefix="book-" page={data} loading={!data} changePage={setNumber} />}
-    </div>
+    {issue && <p role="alert" className="field-error">{issue}</p>}
+    {error ? <ResultState error={error} reload={reload} /> : data?.missing
+      ? <div className="book-message"><p>The archived PDF is missing. Recover it using the saved invoice if its original template is available.</p>
+        <Button kind="outlined" onClick={() => setRecover(true)}>Recover saved PDF</Button></div>
+      : <div className="book-preview">
+        <Preview idPrefix="book-" page={data} loading={!data} changePage={setNumber} directFit />
+      </div>}
   </Dialog>;
 }
 
@@ -179,7 +200,11 @@ function MonthView({ year, month, navigate, openDraft, deleteDraft }: {
   const [reason, setReason] = useState('');
   const [view, setView] = useState<{ row: Row; invoice: Invoice }>();
   const [exportMode, setExportMode] = useState('month');
-  const { data, error, reload } = useData<Month>('book-month', JSON.stringify({ year, month, filters: { ...filters, query }, page }));
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportFrom, setExportFrom] = useState('');
+  const [exportTo, setExportTo] = useState('');
+  const { data, latest, error, reload } = useData<Month>('book-month', JSON.stringify({ year, month, filters: { ...filters, query }, page }));
+  const hasFilters = Object.entries(filters).some(([key, value]) => value !== baseFilters[key as keyof Filters]);
   const update = (key: keyof Filters, value: string) => {
     setFilters(current => ({ ...current, [key]: value }));
     setPage(1);
@@ -244,55 +269,63 @@ function MonthView({ year, month, navigate, openDraft, deleteDraft }: {
         <IconButton label="Next month" icon="right" disabled={year === 2099 && month === 12} onClick={() => shiftMonth(1)} />
       </div>
     </div>
-    {data && <><Metrics title="Monthly issued totals" values={data.monthly} />
-      <details className="book-breakdown"><summary>Monthly GST breakdown</summary><Breakdown rows={data.gst} /></details></>}
+    {latest && <Metrics title="Monthly issued totals" values={latest.monthly} compact />}
     <section className="book-filters" aria-label="Filter invoice records">
-      <div className="book-heading">
-        <h2>Invoice records</h2>
-        <Button onClick={() => { setFilters(baseFilters); setPage(1); }} disabled={Object.values(filters).every(value => !value)}>Clear filters</Button>
-      </div>
-      <div className="book-filter-fields">
+      <div className="book-filter-toolbar">
         <Field label="Search invoices and parties" value={filters.query} type="search" max={120} onValue={value => update('query', value)} />
-        {stateFilters.map(({ key, label, options }) => <Select key={key} label={label} options={options} value={filters[key]}
+        <Select label="Status" value={filters.status} options={stateFilters[0].options} onValue={value => update('status', value)} />
+        <Button onClick={() => { setFilters(baseFilters); setPage(1); }} disabled={!hasFilters}>Clear filters</Button>
+        <Button kind="outlined" icon="download" onClick={() => setExportOpen(true)}>Export Excel</Button>
+      </div>
+      <details className="book-more-filters">
+        <summary>More filters</summary>
+        <div className="book-filter-fields">
+        {stateFilters.slice(1).map(({ key, label, options }) => <Select key={key} label={label} options={options} value={filters[key]}
           onValue={value => update(key, value)} />)}
         <Field label="From date" type="date" value={filters.from} onValue={value => update('from', value)} />
         <Field label="To date" type="date" value={filters.to} onValue={value => update('to', value)} />
-      </div>
-      <div className="book-export">
-        <Select label="Excel export scope" value={exportMode} onValue={setExportMode}
-          options={[[ 'month', 'Entire month' ], [ 'dates', 'Selected dates' ], [ 'filtered', 'Filtered records' ]]} />
-        <Button kind="outlined" icon="download" disabled={pending || (exportMode === 'dates' && !filters.from && !filters.to)}
-          onClick={() => void run(async () => {
-            const range = { from: filters.from || filters.to, to: filters.to || filters.from };
-            const selection = exportMode === 'filtered' ? filters : exportMode === 'dates' ? range : {};
-            await downloadFile('book-xlsx', { year, month, filters: selection }, 'Invoice Book.xlsx');
-          })}>Export Excel</Button>
-      </div>
+        </div>
+      </details>
     </section>
-    {message && !confirm && <p className="book-message" role={message.error ? 'alert' : 'status'}>{message.text}</p>}
+    {message && !confirm && !exportOpen && <p className="book-message" role={message.error ? 'alert' : 'status'}>{message.text}</p>}
     {data ? <>
-      <Metrics title="Filtered issued totals" values={data.filtered}>
-        <p className="book-muted" role="status">{data.count} matching {data.count === 1 ? 'record' : 'records'}</p>
-      </Metrics>
-      {data.days.length ? <div className="table-scroll">
+      {hasFilters && <p className="book-filtered" role="status">
+        {data.count} matching {data.count === 1 ? 'record' : 'records'} · {data.filtered.count} issued ·
+        {' '}{money(data.filtered.gross)} sales · {money(data.filtered.tax)} included GST
+      </p>}
+      {data.days.length ? <div className="book-records-wrap">
         <table className="book-records" aria-label="Invoices grouped by date">
-          <thead><tr>{['Invoice number', 'Party', 'Invoice date', 'GSTIN / UIN', 'Customer type', 'Tax Type', 'Grand total', 'Status', 'Actions']
+          <thead><tr>{['Invoice number', 'Party', 'Classification / GSTIN', 'Tax type', 'Grand total', 'Status', 'Actions']
             .map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
           {data.days.map(day => <tbody key={day.date}>
-            <tr className="book-day"><th colSpan={9} scope="rowgroup">
-              {formatDate(day.date)} <span>{day.count} {day.count === 1 ? 'record' : 'records'} · {money(day.gross)} issued sales</span>
+            <tr className="book-day"><th colSpan={7} scope="rowgroup">
+              <div className="book-day-summary"><strong>{formatDate(day.date)}</strong>
+                <span>{day.issued_count} issued · {money(day.gross)} issued sales</span>
+                {day.issued_count > 0 && <Button icon="download" disabled={pending}
+                  onClick={() => void run(() => downloadFile('book-xlsx',
+                    { year, month, scope: 'daily', filters: { from: day.date, to: day.date } }, 'Daily Sales.xlsx'))}>
+                  Export day
+                </Button>}
+              </div>
             </th></tr>
             {day.records.map(row => <tr key={row.id} onClick={event => {
               if (!pending && !event.defaultPrevented && !(event.target as HTMLElement).closest('md-icon-button, md-menu, md-text-button')) {
                 onAction(row.status === 'draft' ? 'edit' : 'view', row);
               }
             }}>
-              <td><Button disabled={pending} onClick={() => onAction(row.status === 'draft' ? 'edit' : 'view', row)}>{row.number ?? 'Open draft'}</Button>
+              <td data-label="Invoice">{row.number ?? 'Draft'}
                 {row.original_number && <small>Correction for {row.original_number}</small>}</td>
-              <td>{row.party.name || '—'}</td><td>{formatDate(row.date)}</td><td>{row.party.gstin || '—'}</td>
-              <td>{classifications[row.customer]}</td><td>{taxLabels[row.tax_type]}</td>
-              <td>{money(row.gross)}</td><td>{statuses[row.status]}{row.void_reason && <small>{row.void_reason}</small>}</td>
-              <td><RowActions row={row} busy={pending} onAction={onAction} /></td>
+              <td data-label="Party">{row.party.name || 'Customer'}</td>
+              <td data-label="Classification">{classifications[row.customer]}{row.party.gstin && <small>{row.party.gstin}</small>}</td>
+              <td data-label="Tax type">{taxLabels[row.tax_type]}</td>
+              <td data-label="Grand total">{money(row.gross)}</td>
+              <td data-label="Status">{statuses[row.status]}{row.void_reason && <small>{row.void_reason}</small>}</td>
+              <td><div className="book-row-actions">
+                <Button disabled={pending} onClick={() => onAction(row.status === 'draft' ? 'edit' : 'view', row)}>
+                  {row.status === 'draft' ? 'Edit draft' : 'View invoice'}
+                </Button>
+                <RowActions row={row} busy={pending} onAction={onAction} />
+              </div></td>
             </tr>)}
           </tbody>)}
         </table>
@@ -302,7 +335,25 @@ function MonthView({ year, month, navigate, openDraft, deleteDraft }: {
         <span>Page {data.page} of {data.page_count}</span>
         <IconButton icon="right" label="Next results page" disabled={data.page >= data.page_count} onClick={() => setPage(data.page + 1)} />
       </div>}
+      <details className="book-breakdown"><summary>Monthly GST breakdown</summary><Breakdown rows={data.gst} /></details>
     </> : <ResultState error={error} reload={reload} />}
+    {exportOpen && <Dialog title="Export Excel" close={() => setExportOpen(false)} actions={<>
+      <Button onClick={() => setExportOpen(false)}>Cancel</Button>
+      <Button kind="filled" disabled={pending || (['daily','range'].includes(exportMode) && (!exportFrom || (exportMode === 'range' && !exportTo)))}
+        onClick={() => void run(async () => {
+          const selection = exportMode === 'filtered' ? filters : exportMode === 'daily' || exportMode === 'range'
+            ? { from: exportFrom, to: exportMode === 'daily' ? exportFrom : exportTo } : {};
+          await downloadFile('book-xlsx', { year, month, scope: exportMode, filters: selection }, 'Invoice Book.xlsx');
+          setExportOpen(false);
+        })}>Download XLSX</Button>
+    </>}>
+      <Select label="Excel export scope" value={exportMode} onValue={setExportMode}
+        options={[[ 'month', 'Entire month' ], [ 'daily', 'One day' ], [ 'range', 'Date range' ], [ 'filtered', 'Filtered records' ]]} />
+      {(exportMode === 'daily' || exportMode === 'range') && <Field label={exportMode === 'daily' ? 'Sales date' : 'Export from'}
+        type="date" value={exportFrom} onValue={setExportFrom} />}
+      {exportMode === 'range' && <Field label="Export to" type="date" value={exportTo} onValue={setExportTo} />}
+      {message?.error && <p role="alert" className="field-error">{message.text}</p>}
+    </Dialog>}
     {view && <DocumentDialog row={view.row} invoice={view.invoice} close={() => setView(undefined)} />}
     {confirm && <Dialog title={confirm.kind === 'delete' ? 'Delete draft?' : 'Void test invoice?'} close={() => setConfirm(undefined)} actions={<>
       <Button onClick={() => setConfirm(undefined)} disabled={pending}>Cancel</Button>

@@ -8,6 +8,18 @@
   gap: 16px;
 }
 .utility-page section, .utility-form { display: grid; gap: 10px; min-width: 0; }
+md-dialog:is(.dialog-product, .dialog-customer) { min-width: 0; max-height: calc(100dvh - 30px); }
+md-dialog.dialog-product { width: min(740px, calc(100vw - 30px)); max-width: min(740px, calc(100vw - 30px)); }
+md-dialog.dialog-customer { width: min(680px, calc(100vw - 30px)); max-width: min(680px, calc(100vw - 30px)); }
+.product-form { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.product-form > div { grid-column: span 3; min-width: 0; }
+.product-form .field-description, .customer-form .field-address { grid-column: 1 / -1; }
+.product-form :is(.field-unit, .field-list_price, .field-price) { grid-column: span 2; }
+.customer-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 620px) {
+  .product-form, .customer-form { grid-template-columns: minmax(0, 1fr); }
+  .product-form > div, .product-form :is(.field-unit, .field-list_price, .field-price) { grid-column: 1; }
+}
 .utility-page section { border-top: 1px solid var(--md-sys-color-outline-variant); padding-top: 12px; }
 .utility-page section > md-outlined-button { justify-self: start; }
 .utility-heading, .utility-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
