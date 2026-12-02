@@ -1,12 +1,12 @@
 # COUNTER-037 Billing Studio
 
-Phase 01B is a test workspace for GST billing. It opens directly into the invoice editor and uses React, TypeScript, Vite and Google's Material Web 2.5.0. The existing Python engine calculates GST and manages SQLite, numbering, PDF archives and backups.
+V0.5 is a test workspace for GST billing. It opens directly into the invoice editor and uses React, TypeScript, Vite and Google's Material Web. The Python engine calculates GST and manages SQLite, numbering, PDF archives and backups.
 
 ## Start the test workspace
 
 The public checkout contains the application source. A working installation also requires the owner's local `counter/document.py` and `counter/invoice_layout.py` renderer modules. Keep those modules, the approved invoice master, and all business and customer data out of Git. Existing authorized workspaces already contain the renderer modules.
 
-From the project folder on a Windows account that permits localhost access:
+Use the Codex **Run** action on Windows to start or reuse the local server. The equivalent foreground command from the project folder is:
 
 ```powershell
 npm run dev
@@ -26,17 +26,17 @@ npm.cmd run build
 
 1. Open **Tools → Business setup** to inspect the locally configured supplier. The supplier and party fields are independent.
 2. Enter the date, place of supply and party details. **Find customer** and **Find product** open searchable dialogs.
-3. Select 5% or 18% GST and enter the GST-inclusive selling price. **Use list price** copies the separate list price into the selling price.
+3. Select 5% or 18% GST and enter the GST-inclusive selling price. Focusing a product field suggests saved products. **Use list price** copies the separate list price into the selling price.
 4. Add or update products. Review the A4 preview, check the Billing Bar and use **Save draft** or **Export PDF**. Ctrl+S saves and Ctrl+Enter adds or updates a product.
-5. Choose **Finalize and Print** to assign a TST invoice number and export a printable test PDF. **Open records** reopens drafts and finalized test records.
+5. Choose **Finalize and Print** to assign a TST invoice number and archive a printable test PDF. **Invoice Book** reopens drafts and finalized test records, and exports monthly or filtered Excel workbooks.
 
-Only the Phase 01B test directory is used. Test PDFs carry a test notice and the app skips the physical print queue. The older UI remains available via `npm.cmd run start:legacy` for maintenance.
+Test PDFs carry a test notice and the app skips the physical print queue. The older UI remains available via `npm.cmd run start:legacy` for maintenance.
 
 ## Test data and backups
 
-The default directory is `private/phase-01b/browser-dev`. A separate testing folder can be selected with `npm run dev -- --data-dir private/phase-01b/another-test`. The supplied supplier profile is read from the private test folder and seeded into a new local database. Test data, backups, reference documents and PDFs are excluded from Git.
+The Windows default test database lives in `%LOCALAPPDATA%/COUNTER-037/browser-dev`. The Run action can also use the older private test directory when it is the only existing copy. Test data, backups, reference documents and PDFs are excluded from Git.
 
-**Create test backup**, **Verify test backup** and **Restore test backup** are under **Tools**. A restore checks the backup and first takes a recovery copy. The bridge refuses to open a database without the Phase 01B test marker or restore a backup containing invoices outside the TST series.
+**Tools → Data Vault** shows automatic and manual backups, offers an optional secondary folder, and verifies checksums before restore. Restore first takes a recovery copy. The bridge requires the test database marker and the TST series for restorable invoices.
 
 ## Development
 

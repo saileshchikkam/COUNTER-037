@@ -3,6 +3,8 @@ import type { Draft, Entry, Invoice, Party, Result, TaxType } from './billing';
 import { emptyEntry, isIssued, money, taxLabels } from './billing';
 import { Button, Field, IconButton, Rate, Select } from './material';
 import type { SelectOption } from './material';
+import { Suggestion } from './Suggestion';
+import type { CatalogCustomer, CatalogProduct } from './Suggestion';
 
 const partyFields: { key: keyof Party; name: string; max: number; type?: 'textarea'; mode?: 'tel' }[] = [
   { key: 'name', name: 'Party name', max: 100 },
@@ -15,6 +17,7 @@ export function Editor({ record, supplierState, states, result, busy, error, upd
   record: Invoice; supplierState: string; states: SelectOption[]; result?: Result; busy: boolean; error?: string;
   update: (patch: Partial<Draft>) => void;
   actions: { findCustomer: () => void; saveCustomer: () => void; findProduct: () => void; saveProduct: () => void;
+    chooseCustomer: (value: CatalogCustomer) => void; chooseProduct: (value: CatalogProduct) => void;
     add: () => void; edit: (index: number) => void; remove: (index: number) => void; move: (index: number, by: number) => void;
     duplicate: (index: number) => void; increment: (index: number) => void; clear: () => void };
 }) {
@@ -51,7 +54,9 @@ export function Editor({ record, supplierState, states, result, busy, error, upd
           </div>}
         </div>
         <div className="party-fields">
-          {partyFields.map(({ key, name, max, type, mode }) => <Field key={key} id={'party-' + key} label={name}
+          {partyFields.map(({ key, name, max, type, mode }) => <Suggestion<CatalogCustomer> key={key}
+            kind="customers" field={key} id={'party-' + key} label={name} choose={actions.chooseCustomer}
+            describe={value => [value.name, [value.mobile, value.gstin, value.address].filter(Boolean).join(' · ')]}
             className={key === 'address' ? 'party-address' : undefined}
             value={record.party[key]} readOnly={issued || busy} max={max} type={type} mode={mode}
             onValue={value => update({ party: { ...record.party, [key]: value } })} />)}
@@ -92,15 +97,23 @@ export function Editor({ record, supplierState, states, result, busy, error, upd
           </div>
         </div>
         <div className="product-fields">
-          <Field className="product-description" id="product-description" label="Description of Goods"
+          <Suggestion<CatalogProduct> className="product-description" id="product-description" label="Description of Goods"
+            kind="products" field="description" choose={actions.chooseProduct}
+            describe={value => [value.description, [value.hsn, value.unit, '₹' + (value.last_price ?? value.price)].join(' · ')]}
             value={entry.description} max={240} readOnly={busy} onValue={description => changeEntry({ description })} />
-          <Field id="product-hsn" label="HSN/SAC Code" value={entry.hsn} max={8} mode="numeric" readOnly={busy}
+          <Suggestion<CatalogProduct> id="product-hsn" label="HSN/SAC Code" value={entry.hsn} max={8} mode="numeric" readOnly={busy}
+            kind="products" field="hsn" choose={value => changeEntry({ hsn: value.hsn })}
+            describe={value => [value.hsn, value.description]}
             error={error?.includes('HSN/SAC') ? error : undefined}
             onValue={hsn => changeEntry({ hsn })} />
           <Rate value={entry.rate} disabled={busy} onValue={rate => { if (rate !== entry.rate) changeEntry({ rate }); }} />
         </div>
         <div className="price-fields">
-          {keys.map(([key, label]) => <Field key={key} id={'product-' + key} label={label} value={entry[key]}
+          {keys.map(([key, label]) => key === 'quantity' ? <Field key={key} id="product-quantity" label={label}
+            value={entry.quantity} mode="decimal" max={15} readOnly={busy} onValue={quantity => changeEntry({ quantity })} />
+            : <Suggestion<CatalogProduct> key={key} id={'product-' + key} label={label} value={entry[key]}
+            kind="products" field={key} choose={value => changeEntry({ [key]: key === 'price' ? value.last_price ?? value.price : value[key] })}
+            describe={value => [key === 'price' ? value.last_price ?? value.price : value[key], value.description]}
             mode={key === 'unit' ? undefined : 'decimal'} max={key === 'unit' ? 12 : 15} readOnly={busy}
             onValue={value => changeEntry({ [key]: value })} />)}
         </div>

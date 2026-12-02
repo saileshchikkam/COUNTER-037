@@ -2,12 +2,14 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { createRoot } from 'react-dom/client';
 import { api, download, emptyEntry, errorMessage, isIssued, money, useDraft } from './billing';
-import type { Draft, Initial, Invoice, Issued, Item, Party, Preview as Page, Profile, Result, Theme } from './billing';
+import type { Draft, Initial, Invoice, Issued, Item, Preview as Page, Profile, Result, Theme } from './billing';
 import { Button, Dialog, Field, IconButton, Select } from './material';
 import type { SelectOption } from './material';
 import { Editor } from './Editor';
 import { bookRoute, InvoiceBook } from './InvoiceBook';
 import { Preview } from './Preview';
+import { CatalogPage, ReportsPage, SettingsPage, VaultPage } from './Pages';
+import type { CatalogCustomer, CatalogProduct } from './Suggestion';
 import './theme.css';
 import './studio.css';
 
@@ -17,7 +19,6 @@ type Modal =
   | { type: 'profile' }
   | { type: 'new' }
   | { type: 'issue' }
-  | { type: 'restore'; name: string }
   | { type: 'shortcuts' };
 
 const statusLabel = { new: 'New draft', unsaved: 'Unsaved changes', saving: 'Saving draft…', saved: 'Draft saved',
@@ -96,6 +97,7 @@ function BillingBar({ record, result, status, busy, save, exportPdf, issue }: {
 function Studio({ initial }: { initial: Initial }) {
   const [path, setPath] = useState(() => window.location.pathname);
   const route = bookRoute(path);
+  const studioPage = path === '/';
   const navigate = (next: string) => {
     if (next === window.location.pathname) return;
     window.history.pushState(null, '', next);
@@ -107,6 +109,11 @@ function Studio({ initial }: { initial: Initial }) {
     return () => window.removeEventListener('popstate', followHistory);
   }, []);
   const [profile, setProfile] = useState(initial.profile);
+  const [preferences, setPreferences] = useState(initial.preferences);
+  const [recentSupply, setRecentSupply] = useState<string[]>([]);
+  useEffect(() => {
+    if (studioPage) void api<string[]>('recent-supply').then(setRecentSupply).catch(() => {});
+  }, [studioPage]);
   const [theme, setTheme] = useState<Theme>(initial.theme);
   const [modal, setModal] = useState<Modal>();
   const [busy, setBusy] = useState(false);
@@ -122,28 +129,19 @@ function Studio({ initial }: { initial: Initial }) {
   const previewed = useRef({ record: initial.record, profile: initial.profile, page: 0 });
   const [expanded, setExpanded] = useState(false);
   const [split, setSplit] = useState(53);
-  const [toolsOpen, setToolsOpen] = useState(false);
-  const tools = useRef<HTMLElementTagNameMap['md-menu']>(null);
+  const tools = useRef<HTMLDetailsElement>(null);
   const workspace = useRef<HTMLDivElement>(null);
   const customerKey = useRef<string>();
   const productKey = useRef<string>();
   const issued = isIssued(record);
   const states = Object.entries(initial.states).map(([key, name]): SelectOption => [key, key + ' · ' + name, name]);
   states.sort((a, b) => Number(a[0]) - Number(b[0]));
+  const supplyStates = [...states].sort((a, b) => {
+    const rank = (key: string) => recentSupply.includes(key) ? recentSupply.indexOf(key) : recentSupply.length;
+    return rank(a[0]) - rank(b[0]);
+  });
 
   useEffect(() => { document.documentElement.dataset.theme = theme; }, [theme]);
-
-  useEffect(() => {
-    const menu = tools.current!;
-    const willOpen = () => setToolsOpen(true);
-    const willClose = () => setToolsOpen(false);
-    menu.addEventListener('opening', willOpen);
-    menu.addEventListener('closing', willClose);
-    return () => {
-      menu.removeEventListener('opening', willOpen);
-      menu.removeEventListener('closing', willClose);
-    };
-  }, []);
 
   useEffect(() => {
     if (previewed.current.record === record && previewed.current.profile === profile && previewed.current.page === pageNumber) return;
@@ -252,32 +250,46 @@ function Studio({ initial }: { initial: Initial }) {
     draft.update({ items });
   });
 
+  const chooseCustomer = (value: CatalogCustomer) => {
+    customerKey.current = value.id;
+    const { name, mobile, gstin, address } = value;
+    draft.update({ party: { name, mobile, gstin, address } });
+  };
+  const chooseProduct = (value: CatalogProduct) => {
+    productKey.current = value.id;
+    const { description, hsn, rate, unit, list_price, price } = value;
+    draft.update({ entry: { description, hsn, rate, unit, list_price, price: value.last_price ?? price,
+      quantity: activeDraft().entry.quantity || '1' } });
+  };
   const findCustomer = () => void run(async () => {
-    const rows = await api<[string, Party][]>('customers');
+    const rows = await api<CatalogCustomer[]>('catalog', { kind: 'customers' });
     setModal({ type: 'choices', title: 'Find customer', search: 'Search saved customers', empty: 'No saved customers.',
-      choices: rows.map(([id, value]) => ({ id, title: value.name, detail: [value.mobile, value.gstin, value.address].filter(Boolean).join(' · '),
-        choose: () => { customerKey.current = id; update({ party: value }); close(); } })) });
+      choices: rows.filter(value => !value.archived).map(value => ({ id: value.id, title: value.name,
+        detail: [value.mobile, value.gstin, value.address].filter(Boolean).join(' · '),
+        choose: () => { chooseCustomer(value); close(); } })) });
   });
   const saveCustomer = () => void run(async () => {
-    const { id } = await api<{ id: string }>('customer-save', { id: customerKey.current, value: activeDraft().party });
+    const { id } = await api<{ id: string }>('catalog-save', { kind: 'customers', id: customerKey.current, value: activeDraft().party });
     customerKey.current = id;
     inform('Customer saved.');
   });
   const findProduct = () => void run(async () => {
-    const { saved, recent } = await api<{ saved: [string, Item][]; recent: [null, Item][] }>('products');
-    setModal({ type: 'choices', title: 'Find product', search: 'Search by description or HSN', empty: 'No saved or recent products.',
-      choices: [...saved, ...recent].map(([id, item]) => ({ id, title: item.description, detail: `HSN ${item.hsn} · ${item.rate}% GST${id ? '' : ' · Recent invoice'}`,
-        choose: () => { productKey.current = id ?? undefined; update({ entry: item }); close(); focusProduct(); } })) });
+    const rows = await api<CatalogProduct[]>('catalog', { kind: 'products' });
+    setModal({ type: 'choices', title: 'Find product', search: 'Search by description or HSN', empty: 'No saved products.',
+      choices: rows.filter(item => !item.archived).map(item => ({ id: item.id, title: item.description,
+        detail: [item.hsn, item.aliases, item.unit, item.rate + '% GST'].filter(Boolean).join(' · '),
+        choose: () => { chooseProduct(item); close(); } })) });
   });
   const saveProduct = () => void run(async () => {
-    const { id } = await api<{ id: string }>('product-save', { id: productKey.current, value: activeDraft().entry });
+    const entry = activeDraft().entry;
+    const { id } = await api<{ id: string }>('catalog-save', { kind: 'products', id: productKey.current, value: entry });
     productKey.current = id;
     inform('Product saved.');
   });
-  const openBook = () => void run(async () => {
+  const openPage = (next: string) => void run(async () => {
     if (!await draft.save()) return;
     setExpanded(false);
-    navigate('/invoice-book');
+    navigate(next);
   });
   const openBookDraft = async ({ id }: { id: string }, action: 'edit' | 'duplicate' | 'correction') => {
     if (!await draft.save()) throw Error('Save the active draft before opening another record.');
@@ -324,18 +336,17 @@ function Studio({ initial }: { initial: Initial }) {
     const response = await api<{ record: Issued; warning?: string }>('finalize', activeDraft());
     load(response.record);
     if (response.warning) { report(Error(response.warning)); return; }
-    await download(response.record);
-    inform('Test invoice finalized. Printable PDF exported.');
+    if (preferences.auto_pdf) await download(response.record);
+    inform(preferences.auto_pdf ? 'Test invoice finalized. Printable PDF exported.' : 'Test invoice finalized and archived.');
   });
-  const showBackups = (mode: 'verify' | 'restore') => void run(async () => {
-    const names = await api<string[]>('backups');
-    setModal({ type: 'choices', title: mode === 'verify' ? 'Verify test backup' : 'Restore test backup',
-      search: 'Find backup', empty: 'Create a test backup first.',
-      choices: names.map(name => ({ title: name, choose: () => {
-        if (mode === 'restore') setModal({ type: 'restore', name });
-        else void run(async () => { await api('verify-backup', { name }); close(); inform('Test backup verified.'); });
-      } })) });
-  });
+  const restoreVault = async (name: string) => {
+    if (!await draft.save()) throw Error('Save the active draft before restoring.');
+    const restored = await api<Initial>('restore', { name });
+    setProfile(restored.profile);
+    setTheme(restored.theme);
+    setPreferences(restored.preferences);
+    load(restored.record, restored.saved);
+  };
   const toggleTheme = () => {
     const next = theme === 'light' ? 'dark' : 'light';
     setTheme(next);
@@ -345,7 +356,7 @@ function Studio({ initial }: { initial: Initial }) {
 
   useEffect(() => {
     const handle = (event: KeyboardEvent) => {
-      if (route) return;
+      if (!studioPage) return;
       if (event.key === 'Escape' && expanded && !modal) { setExpanded(false); return; }
       if (!(event.ctrlKey || event.metaKey) || event.repeat || modal) return;
       const key = event.key.toLowerCase();
@@ -362,53 +373,58 @@ function Studio({ initial }: { initial: Initial }) {
     return () => window.clearTimeout(timer);
   }, [notice]);
 
-  const toolbar: [string, () => void][] = [
-    ['Business setup', () => setModal({ type: 'profile' })],
-    ['Create test backup', () => void run(async () => {
-      if (!await draft.save()) return;
-      const backup = await api<{ name: string }>('backup');
-      inform('Backup created · ' + backup.name);
-    })],
-    ['Verify test backup', () => showBackups('verify')],
-    ['Restore test backup', () => showBackups('restore')],
-    ['Keyboard shortcuts', () => setModal({ type: 'shortcuts' })],
-  ];
+  const nav: [string, string][] = [['/', 'Billing Studio'], ['/invoice-book', 'Invoice Book'],
+    ['/products', 'Products'], ['/customers', 'Customers'], ['/reports', 'Reports']];
+  const toolPages: [string, string][] = [['/data-vault', 'Data Vault'], ['/settings', 'Settings']];
   const adjustSplit = (value: number) => setSplit(Math.max(42, Math.min(70, value)));
 
   return <div className={'studio' + (expanded ? ' preview-expanded' : '')}>
-    <a className="skip" href={route ? '#invoice-book-content' : '#billing-editor'}>
-      {route ? 'Skip to Invoice Book' : 'Skip to invoice editor'}
+    <a className="skip" href={studioPage ? '#billing-editor' : route ? '#invoice-book-content' : '#page-content'}>
+      {studioPage ? 'Skip to invoice editor' : 'Skip to page content'}
     </a>
     <header className="app-header chrome">
       <div className="brand">
-        <div className="brand-text"><strong>COUNTER-037</strong><span>{profile.name || 'Business setup required'}</span></div>
+        <div className="brand-text"><strong>{profile.name || 'Business setup required'}</strong></div>
       </div>
       <nav aria-label="Billing navigation" className="main-nav">
-        {route ? <Button onClick={() => navigate('/')}>Billing Studio</Button>
-          : <span aria-current="page" className="active-nav">Billing Studio</span>}
-        {route ? <span aria-current="page" className="active-nav">Invoice Book</span>
-          : <Button icon="records" onClick={openBook} disabled={busy}>Invoice Book</Button>}
-        <div className="tools-anchor" hidden={!!route}>
-          <Button id="studio-tools" onClick={() => {
-            if (toolsOpen) tools.current?.close(); else tools.current?.show();
-          }} expanded={toolsOpen} popup="menu" disabled={busy} icon="down">Tools</Button>
-          <md-menu ref={tools} anchor="studio-tools" positioning="fixed">
-            {toolbar.map(([title, action]) => <md-menu-item key={title} onClick={action}>
-              <span slot="headline">{title}</span>
-            </md-menu-item>)}
-          </md-menu>
-        </div>
+        {nav.map(([target, label]) => (target === path || (target === '/invoice-book' && route))
+          ? <span key={target} aria-current="page" className="active-nav">{label}</span>
+          : <Button key={target} disabled={busy} onClick={() => openPage(target)}>{label}</Button>)}
+        <details ref={tools} className="app-tools" onBlur={event => {
+          if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+        }} onKeyDown={event => {
+          if (event.key === 'Escape' && event.currentTarget.open) {
+            event.currentTarget.open = false;
+            event.currentTarget.querySelector('summary')?.focus();
+            event.stopPropagation();
+          }
+        }}>
+          <summary>Tools</summary>
+          <div className="app-tools-list">
+            {toolPages.map(([target, title]) => target === path
+              ? <span key={target} className="active-nav" aria-current="page">{title}</span>
+              : <Button key={target} onClick={() => { if (tools.current) tools.current.open = false; openPage(target); }}>{title}</Button>)}
+            <Button onClick={() => { if (tools.current) tools.current.open = false; setModal({ type: 'shortcuts' }); }}>Keyboard shortcuts</Button>
+          </div>
+        </details>
       </nav>
       <div className="header-actions">
         <IconButton label={theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
           icon={theme === 'light' ? 'moon' : 'sun'} onClick={toggleTheme} />
-        {!route && <Button kind="tonal" icon="plus" onClick={() => startNew()} disabled={busy}>New invoice</Button>}
+        <Button kind="tonal" icon="plus" onClick={() => { if (!studioPage) navigate('/'); startNew(); }}
+          disabled={busy}>New invoice</Button>
       </div>
     </header>
-    {route ? <InvoiceBook route={route} navigate={navigate} openDraft={openBookDraft} deleteDraft={deleteBookDraft} /> : <>
+    {route ? <InvoiceBook route={route} navigate={navigate} openDraft={openBookDraft} deleteDraft={deleteBookDraft} />
+      : path === '/products' || path === '/customers' ? <CatalogPage key={path} kind={path === '/products' ? 'products' : 'customers'} navigate={navigate} />
+      : path === '/reports' ? <ReportsPage />
+      : path === '/data-vault' ? <VaultPage restore={restoreVault} />
+      : path === '/settings' ? <SettingsPage profileName={profile.name} editProfile={() => setModal({ type: 'profile' })}
+          preferences={preferences} changePreferences={setPreferences} states={states} theme={theme} toggleTheme={toggleTheme} navigate={navigate} />
+      : <>
     <main ref={workspace} className="workspace" style={{ '--editor-width': split + '%' } as CSSProperties}>
-      <Editor record={record} supplierState={profile.state} states={states} result={issued ? record.result : page?.result} busy={busy} error={entryError}
-        update={update} actions={{ findCustomer, saveCustomer, findProduct, saveProduct, add, edit, remove, move, duplicate, increment, clear }} />
+      <Editor record={record} supplierState={profile.state} states={supplyStates} result={issued ? record.result : page?.result} busy={busy} error={entryError}
+        update={update} actions={{ findCustomer, saveCustomer, findProduct, saveProduct, chooseCustomer, chooseProduct, add, edit, remove, move, duplicate, increment, clear }} />
       <div className="splitter" role="separator" aria-label="Resize invoice editor" aria-controls="billing-editor"
         aria-orientation="vertical" aria-valuemin={42} aria-valuemax={70} aria-valuenow={split} tabIndex={0}
         onPointerDown={event => { event.currentTarget.setPointerCapture(event.pointerId); }}
@@ -441,17 +457,8 @@ function Studio({ initial }: { initial: Initial }) {
     </>}><p>Save this draft to reopen it later, or discard it and begin a new invoice.</p></Dialog>}
     {modal?.type === 'issue' && <Dialog title="Finalize test invoice?" close={close} actions={<>
       <Button onClick={close} disabled={busy}>Cancel</Button>
-      <Button kind="filled" onClick={finalize} disabled={busy}>Finalize and export</Button>
-    </>}><p>A TST invoice number will be assigned and a printable test PDF will be exported. No physical printer will be used.</p></Dialog>}
-    {modal?.type === 'restore' && <Dialog title="Restore test backup?" close={close} actions={<>
-      <Button onClick={close} disabled={busy}>Cancel</Button>
-      <Button kind="filled" disabled={busy} onClick={() => void run(async () => {
-        if (!await draft.save()) return;
-        const restored = await api<Initial>('restore', { name: modal.name });
-        setProfile(restored.profile); setTheme(restored.theme); load(restored.record, restored.saved);
-        inform('Test backup restored.');
-      })}>Restore backup</Button>
-    </>}><p>The current workspace will be backed up before restoring <strong>{modal.name}</strong>.</p></Dialog>}
+      <Button kind="filled" onClick={finalize} disabled={busy}>{preferences.auto_pdf ? 'Finalize and export' : 'Finalize invoice'}</Button>
+    </>}><p>{preferences.auto_pdf ? 'Assign a TST invoice number and download a printable PDF.' : 'Assign a TST invoice number and archive the PDF.'}</p></Dialog>}
     {modal?.type === 'shortcuts' && <Dialog title="Keyboard shortcuts" close={close}>
       <dl className="shortcuts"><dt>Save draft</dt><dd>Ctrl + S</dd><dt>Add or update product</dt><dd>Ctrl + Enter</dd>
         <dt>Finalize and print</dt><dd>Ctrl + P</dd><dt>Exit full-screen preview</dt><dd>Esc</dd></dl>

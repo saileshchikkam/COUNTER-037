@@ -1,8 +1,12 @@
 $ErrorActionPreference = 'Stop'
 $workspace = Split-Path -Parent $PSScriptRoot
 $previewUrl = 'http://localhost:3037/'
-$dataDir = 'private/phase-01b/browser-dev'
-$arguments = "-u -m counter.web --port 3037 --data-dir $dataDir"
+$dataDir = Join-Path $env:LOCALAPPDATA 'COUNTER-037/browser-dev'
+if (!(Test-Path -LiteralPath (Join-Path $dataDir 'counter.sqlite3')) -and
+    (Test-Path -LiteralPath (Join-Path $workspace 'private/phase-01b/browser-dev/counter.sqlite3'))) {
+    $dataDir = Join-Path $workspace 'private/phase-01b/browser-dev'
+}
+$arguments = "-u -m counter.web --port 3037 --data-dir `"$dataDir`" --workspace `"$workspace`""
 $stdout = Join-Path $workspace 'private/billing-studio-dev.log'
 $stderr = Join-Path $workspace 'private/billing-studio-dev-error.log'
 
@@ -24,7 +28,8 @@ try {
             }
         }
     }
-    if (Get-NetTCPConnection -LocalPort 3037 -State Listen -ErrorAction SilentlyContinue) {
+    $listeners = Get-NetTCPConnection -LocalPort 3037 -State Listen -ErrorAction SilentlyContinue
+    if (($listeners | Where-Object { $_.OwningProcess -gt 0 }) -or (Test-Preview)) {
         throw 'Port 3037 is already in use. Close the existing listener before starting Billing Studio.'
     }
 

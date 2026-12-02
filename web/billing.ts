@@ -18,7 +18,8 @@ export type Issued = RecordBase & { number: string; result: Result; profile: Pro
 export type Invoice = Draft | Issued;
 export type Preview = { page: number; pages: number; image: string; result: Result };
 export type Theme = 'light' | 'dark';
-export type Initial = { profile: Profile; states: Record<string, string>; record: Invoice; theme: Theme; preview: Preview; saved: boolean };
+export type Initial = { profile: Profile; states: Record<string, string>; record: Invoice; theme: Theme; preview: Preview; saved: boolean;
+  preferences: { supply: string; auto_pdf: boolean; start_number: number } };
 export const emptyEntry: Entry = { description: '', hsn: '', rate: null, quantity: '', unit: '', list_price: '', price: '' };
 export const isIssued = (record: Invoice): record is Issued => 'number' in record;
 export const errorMessage = (error: unknown) => error instanceof Error ? error.message : 'The operation could not be completed.';
@@ -47,11 +48,15 @@ export async function api<T>(action: string, data: object = {}, options?: Reques
 }
 
 export async function download(record: Invoice) {
-  const response = await request('export', record);
+  await downloadFile('export', record, 'COUNTER-037-TEST.pdf');
+}
+
+export async function downloadFile(action: string, data: object, fallback: string) {
+  const response = await request(action, data);
   const url = URL.createObjectURL(await response.blob());
   const link = document.createElement('a');
   link.href = url;
-  link.download = response.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)?.[1] || 'COUNTER-037-TEST.pdf';
+  link.download = response.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)?.[1] || fallback;
   document.body.append(link);
   link.click();
   link.remove();

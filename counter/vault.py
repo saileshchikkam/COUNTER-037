@@ -1,0 +1,106 @@
+"""Verified local backup scheduling and destination management."""
+
+from datetime import date, timedelta
+import os
+from pathlib import Path
+import re
+import shutil
+from time import monotonic
+
+from .domain import BillingError, require
+
+
+class Vault:
+    def __init__(self, store, primary):
+        self.store = store
+        self.primary = primary
+        self.next_check = 0
+
+    def secondary(self):
+        value = self.store.setting('secondary_backup', '')
+        return Path(value) / 'COUNTER-037-backups' if value else None
+
+    def save_destination(self, value):
+        require(isinstance(value, str) and len(value) <= 240, 'Choose an existing local backup folder.')
+        if value:
+            path = Path(value)
+            require(path.is_absolute() and not value.startswith(('\\\\', '//')) and path.is_dir(),
+                    'Choose an existing local or removable-drive folder.')
+            value = str(path.resolve())
+            target = Path(value) / 'COUNTER-037-backups'
+            require(self.store.root not in (target, *target.parents) and self.primary not in (target, *target.parents),
+                    'Choose a secondary folder outside the database and primary backups.')
+        self.store.set_setting('secondary_backup', value)
+        self.next_check = 0
+        self.store.set_setting('daily_backup', '')
+
+    def folders(self):
+        folders = [(self.primary, 'Manual'), (self.primary / 'automatic', 'Automatic')]
+        if secondary := self.secondary():
+            folders.extend(((secondary, 'Secondary manual'), (secondary / 'automatic', 'Secondary automatic')))
+        return folders
+
+    def history(self):
+        found = [(path.name, label) for folder, label in self.folders()
+                 for path in folder.glob('COUNTER-037-*') if path.is_dir()]
+        return [{'name': name, 'type': label} for name, label in sorted(found, reverse=True)]
+
+    def status(self):
+        result = self.store.db.execute('PRAGMA quick_check').fetchone()[0]
+        return {'database': str(self.store.path), 'healthy': result == 'ok', 'primary': str(self.primary),
+                'secondary': self.store.setting('secondary_backup', ''), 'history': self.history(),
+                'last': self.store.setting('vault_last', {}), 'error': self.store.setting('vault_error', '')}
+
+    def create(self, automatic=False):
+        primary = self.primary / 'automatic' if automatic else self.primary
+        destinations = [primary]
+        if secondary := self.secondary():
+            destinations.append(secondary / 'automatic' if automatic else secondary)
+        saved = []
+        try:
+            for destination in destinations:
+                if secondary and secondary in (destination, *destination.parents):
+                    require(secondary.parent.is_dir(), 'Secondary backup folder is unavailable.')
+                saved.append(self.store.backup(destination))
+        except (BillingError, OSError, ValueError) as error:
+            message = f'Backup incomplete. {"Primary copy was saved. " if saved else ""}{error}'
+            self.store.set_setting('vault_error', message)
+            raise BillingError(message) from error
+        self.store.set_setting('vault_error', '')
+        self.store.set_setting('vault_last', {'name': saved[0].name, 'copies': len(saved)})
+        if automatic:
+            self.store.set_setting('daily_backup', date.today().isoformat())
+            for destination in destinations:
+                self.retain(destination)
+        return saved[0]
+
+    @staticmethod
+    def retain(folder):
+        today = date.today()
+        weeks, months = set(), set()
+        for path in sorted(folder.glob('COUNTER-037-*'), reverse=True):
+            match = re.fullmatch(r'COUNTER-037-(\d{4})(\d{2})(\d{2})-\d{6}-[\da-f]{6}', path.name)
+            if not match or not path.is_dir() or path.is_symlink() or os.path.isjunction(path):
+                continue
+            try:
+                stamp = date(*(int(value) for value in match.groups()))
+                age = (today - stamp).days
+                week, month = stamp.isocalendar()[:2], (stamp.year, stamp.month)
+                keep = age <= 7 or (age <= 56 and week not in weeks) or (age <= 365 and month not in months)
+                if keep:
+                    weeks.add(week)
+                    months.add(month)
+                else:
+                    shutil.rmtree(path)
+            except (ValueError, OSError):
+                continue
+
+    def tick(self):
+        if monotonic() < self.next_check:
+            return
+        self.next_check = monotonic() + 300
+        if self.store.setting('daily_backup') != date.today().isoformat():
+            try:
+                self.create(automatic=True)
+            except (BillingError, OSError):
+                pass

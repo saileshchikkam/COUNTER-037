@@ -102,7 +102,7 @@ def gst_breakdown(issued):
     return [money_fields(row) for row in (*rows, {'rate': None, **total})]
 
 
-def month_records(store, data):
+def month_records(store, data, *, export=False):
     year, month = data['year'], data['month']
     require(type(year) is int and 2000 <= year <= 2099, 'Select a year from 2000 to 2099.')
     require(type(month) is int and 1 <= month <= 12, 'Select a calendar month.')
@@ -122,10 +122,13 @@ def month_records(store, data):
     page = data.get('page', 1)
     require(type(page) is int and page >= 1, 'Select a valid result page.')
     invoices = list(invoice_rows(store, first, last))
-    rows = invoices + (list(draft_rows(store, start, finish)) if status in ('', 'draft') else [])
+    rows = invoices + (list(draft_rows(store, start, finish)) if status in ('', 'draft') and
+                       (not export or status == 'draft') else [])
     rows.sort(key=lambda row: row['date'], reverse=True)
     matched = []
     for row in rows:
+        if export and not status and row['status'] != 'issued':
+            continue
         party = row['party']
         classification = customer_type(party['gstin'])
         row['customer'] = classification
@@ -140,6 +143,8 @@ def month_records(store, data):
             if not mobile_query or digits not in ''.join(c for c in party['mobile'] if c.isdigit()):
                 continue
         matched.append(row)
+    if export:
+        return matched
     daily = {}
     for row in matched:
         day = daily.setdefault(row['date'], dict(date=row['date'], count=0, gross=0))

@@ -53,6 +53,11 @@
 .book-message[role="alert"] { color: var(--md-sys-color-error); }
 .book-preview { height: min(66vh, 780px); }
 .book-preview .document-pane { height: 100%; }
+.book-export { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.book-export md-outlined-select { width: min(100%, 225px); }
+details.book-breakdown > summary { cursor: pointer; font-weight: 650; }
+details.book-breakdown > .book-breakdown { padding: 6px 0 0; border: 0; }
+details.book-breakdown .book-breakdown h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
 @media (max-width: 840px) {
   .book-months { grid-template-columns: repeat(3, minmax(0, 1fr)); }

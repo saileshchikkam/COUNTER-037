@@ -12,6 +12,7 @@ from uuid import uuid4
 from .domain import (RATES, TEMPLATE, VERSION, BillingError, blank_profile, clean, draft_data,
                      final_values, financial_year, item_data, new_draft, party_data,
                      profile_data, require, validate_party)
+from .catalog import remember
 
 
 SCHEMA = 2
@@ -228,6 +229,15 @@ class Store:
                         (key, item['description'], item['hsn'], encode({**item, 'quantity': '1'}), now()))
         return key
 
+    def write_catalog(self, kind, key, value):
+        if kind == 'products':
+            self.db.execute('''INSERT INTO products VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+                            description=excluded.description,hsn=excluded.hsn,snapshot=excluded.snapshot,updated=excluded.updated''',
+                            (key, value['description'], value['hsn'], encode(value), now()))
+        else:
+            self.db.execute('''INSERT INTO customers VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET
+                            name=excluded.name,snapshot=excluded.snapshot''', (key, value['name'], encode(value)))
+
     def products(self, *, recent=False):
         if recent:
             rows = self.db.execute('''SELECT i.snapshot FROM invoice_items i JOIN invoices n ON i.invoice_id=n.id
@@ -256,9 +266,10 @@ class Store:
                     'Reopen the newer saved draft before issuing.')
             year = financial_year(draft['date'])
             series = profile['series']
-            ordinal = self.db.execute('''INSERT INTO invoice_sequences VALUES(?,?,1)
+            first = self.setting('test_sequence_start', 1) if series == 'TST' else 1
+            ordinal = self.db.execute('''INSERT INTO invoice_sequences VALUES(?,?,?)
                              ON CONFLICT(year,series) DO UPDATE SET ordinal=ordinal+1 RETURNING ordinal''',
-                                      (year, series)).fetchone()[0]
+                                      (year, series, first)).fetchone()[0]
             require(ordinal <= 99999, 'This invoice series is full. Configure a new series.')
             number = f'{series}/{year}/{ordinal:05d}'
             stamp = now()
@@ -284,6 +295,7 @@ class Store:
             self.set_setting('active_draft', None)
             self.set_setting('active_invoice', key)
             self.audit('invoice.issued', key)
+            remember(self, draft, stamp)
         return self.invoice(key)
 
     def invoice(self, key):

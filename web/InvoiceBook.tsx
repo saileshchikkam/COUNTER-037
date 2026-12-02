@@ -1,6 +1,6 @@
 import { useDeferredValue, useEffect, useRef, useState } from 'react';
 import type { FormEvent, MouseEvent, ReactNode } from 'react';
-import { api, download, errorMessage, money, openPrintable, taxLabels } from './billing';
+import { api, download, downloadFile, errorMessage, money, openPrintable, taxLabels } from './billing';
 import type { Invoice, Party, Preview as Page, TaxType } from './billing';
 import { Button, Dialog, Field, IconButton, Select } from './material';
 import type { SelectOption } from './material';
@@ -29,6 +29,10 @@ type Month = { monthly: Totals; filtered: Totals; count: number; gst: GstRow[]; 
 type Confirm = { kind: 'delete' | 'void'; row: Row };
 export type BookRoute = { year: number; month?: number };
 type Navigate = (path: string) => void;
+const years: SelectOption[] = Array.from({length: 100}, (_, index) => {
+  const label = String(2099 - index);
+  return [label, label];
+});
 
 export function bookRoute(path: string): BookRoute | undefined {
   const match = /^\/invoice-book(?:\/(\d{4})(?:\/(\d{2}))?)?\/?$/.exec(path);
@@ -70,7 +74,6 @@ function ResultState({ error, reload }: { error?: string; reload: () => void }) 
 
 function YearView({ year, navigate }: { year: number; navigate: Navigate }) {
   const { data, error, reload } = useData<Year>('book-year', JSON.stringify({ year }));
-  const years = [...new Set([year, currentYear, ...data?.years ?? []])].sort((a, b) => b - a);
   const changeYear = (value: number) => navigate(bookPath(value));
   const follow = (event: MouseEvent<HTMLAnchorElement>) => {
     if (event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
@@ -82,7 +85,7 @@ function YearView({ year, navigate }: { year: number; navigate: Navigate }) {
       <h1>Invoice Book</h1>
       <div className="book-navigation">
         <IconButton icon="left" label="Previous year" disabled={year === 2000} onClick={() => changeYear(year - 1)} />
-        <Select label="Year" value={String(year)} options={years.map(value => [String(value), String(value)])}
+        <Select label="Year" value={String(year)} options={years}
           onValue={value => changeYear(Number(value))} />
         <IconButton icon="right" label="Next year" disabled={year === 2099} onClick={() => changeYear(year + 1)} />
       </div>
@@ -142,7 +145,7 @@ function RowActions({ row, busy, onAction }: { row: Row; busy: boolean; onAction
     <IconButton id={anchor} label={'Actions for ' + (row.number ?? (row.party.name || 'unnamed draft'))} icon="more"
       popup="menu" disabled={busy} onClick={() => menu.current?.show()} />
     <md-menu ref={menu} anchor={anchor} positioning="fixed" aria-label="Invoice actions">
-      {actions.map(([action, label]) => <md-menu-item key={action} onClick={() => onAction(action, row)}>
+      {actions.map(([action, label]) => <md-menu-item key={action} type="button" aria-label={label} onClick={() => onAction(action, row)}>
         <span slot="headline">{label}</span>
       </md-menu-item>)}
     </md-menu>
@@ -175,6 +178,7 @@ function MonthView({ year, month, navigate, openDraft, deleteDraft }: {
   const [confirm, setConfirm] = useState<Confirm>();
   const [reason, setReason] = useState('');
   const [view, setView] = useState<{ row: Row; invoice: Invoice }>();
+  const [exportMode, setExportMode] = useState('month');
   const { data, error, reload } = useData<Month>('book-month', JSON.stringify({ year, month, filters: { ...filters, query }, page }));
   const update = (key: keyof Filters, value: string) => {
     setFilters(current => ({ ...current, [key]: value }));
@@ -240,7 +244,8 @@ function MonthView({ year, month, navigate, openDraft, deleteDraft }: {
         <IconButton label="Next month" icon="right" disabled={year === 2099 && month === 12} onClick={() => shiftMonth(1)} />
       </div>
     </div>
-    {data && <><Metrics title="Monthly issued totals" values={data.monthly} /><Breakdown rows={data.gst} /></>}
+    {data && <><Metrics title="Monthly issued totals" values={data.monthly} />
+      <details className="book-breakdown"><summary>Monthly GST breakdown</summary><Breakdown rows={data.gst} /></details></>}
     <section className="book-filters" aria-label="Filter invoice records">
       <div className="book-heading">
         <h2>Invoice records</h2>
@@ -252,6 +257,16 @@ function MonthView({ year, month, navigate, openDraft, deleteDraft }: {
           onValue={value => update(key, value)} />)}
         <Field label="From date" type="date" value={filters.from} onValue={value => update('from', value)} />
         <Field label="To date" type="date" value={filters.to} onValue={value => update('to', value)} />
+      </div>
+      <div className="book-export">
+        <Select label="Excel export scope" value={exportMode} onValue={setExportMode}
+          options={[[ 'month', 'Entire month' ], [ 'dates', 'Selected dates' ], [ 'filtered', 'Filtered records' ]]} />
+        <Button kind="outlined" icon="download" disabled={pending || (exportMode === 'dates' && !filters.from && !filters.to)}
+          onClick={() => void run(async () => {
+            const range = { from: filters.from || filters.to, to: filters.to || filters.from };
+            const selection = exportMode === 'filtered' ? filters : exportMode === 'dates' ? range : {};
+            await downloadFile('book-xlsx', { year, month, filters: selection }, 'Invoice Book.xlsx');
+          })}>Export Excel</Button>
       </div>
     </section>
     {message && !confirm && <p className="book-message" role={message.error ? 'alert' : 'status'}>{message.text}</p>}
@@ -267,8 +282,13 @@ function MonthView({ year, month, navigate, openDraft, deleteDraft }: {
             <tr className="book-day"><th colSpan={9} scope="rowgroup">
               {formatDate(day.date)} <span>{day.count} {day.count === 1 ? 'record' : 'records'} · {money(day.gross)} issued sales</span>
             </th></tr>
-            {day.records.map(row => <tr key={row.id}>
-              <td>{row.number ?? '—'}{row.original_number && <small>Correction for {row.original_number}</small>}</td>
+            {day.records.map(row => <tr key={row.id} onClick={event => {
+              if (!pending && !event.defaultPrevented && !(event.target as HTMLElement).closest('md-icon-button, md-menu, md-text-button')) {
+                onAction(row.status === 'draft' ? 'edit' : 'view', row);
+              }
+            }}>
+              <td><Button disabled={pending} onClick={() => onAction(row.status === 'draft' ? 'edit' : 'view', row)}>{row.number ?? 'Open draft'}</Button>
+                {row.original_number && <small>Correction for {row.original_number}</small>}</td>
               <td>{row.party.name || '—'}</td><td>{formatDate(row.date)}</td><td>{row.party.gstin || '—'}</td>
               <td>{classifications[row.customer]}</td><td>{taxLabels[row.tax_type]}</td>
               <td>{money(row.gross)}</td><td>{statuses[row.status]}{row.void_reason && <small>{row.void_reason}</small>}</td>

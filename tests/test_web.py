@@ -6,6 +6,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from xml.etree import ElementTree
+from zipfile import ZipFile
 
 from PySide6.QtGui import QImage
 from PySide6.QtPdf import QPdfDocument
@@ -238,6 +240,7 @@ class WebTests(unittest.TestCase):
 
     def test_book_uses_invoice_dates_and_keeps_financial_year_numbering(self):
         december = self.api('finalize', {**self.draft(), 'date': '2025-12-02'})['record']
+        self.api('preferences-save', {'supply': '37', 'auto_pdf': False, 'start_number': 101})
         january = self.api('finalize', {**self.draft(), 'date': '2026-01-01'})['record']
         april = self.api('finalize', {**self.draft(), 'date': '2026-04-01'})['record']
         self.api('save', {**self.draft(), 'date': '2024-08-19'})
@@ -250,6 +253,8 @@ class WebTests(unittest.TestCase):
         self.assertEqual(monthly['days'][0]['records'][0]['number'], december['number'])
         self.assertEqual(december['year'], january['year'])
         self.assertNotEqual(january['year'], april['year'])
+        self.assertTrue(january['number'].endswith('/00002'))
+        self.assertTrue(april['number'].endswith('/00101'))
 
     def test_book_combines_filters_and_distinguishes_invalid_gstin(self):
         date = '2026-12-02'
@@ -318,3 +323,63 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.store.db.execute("SELECT count(*) FROM audit WHERE event='invoice.test-voided'").fetchone()[0], 1)
         self.assertEqual(self.api('record', {'id': key, 'issued': True}), original)
         self.assertEqual(self.api('export', original), pdf)
+
+    def test_catalog_memory_uses_idempotent_issuance_and_preserves_standard_prices(self):
+        product = {**item(price='400'), 'aliases': 'training sphere'}
+        product_id = self.api('catalog-save', {'kind': 'products', 'value': product})['id']
+        self.assertEqual(self.api('suggest', {'kind': 'products', 'field': 'description', 'query': 'training'})[0]['id'], product_id)
+        party = {**PARTY, 'mobile': '99999 00000'}
+        draft = {**self.draft(), 'party': party, 'items': [item(price='275')]}
+        original = self.api('finalize', draft)['record']
+        self.assertEqual(self.api('finalize', draft)['record'], original)
+        lookup = self.api('suggest', {'kind': 'products', 'field': 'description', 'query': ''})[0]
+        self.assertEqual((lookup['id'], lookup['price'], lookup['last_price'], lookup['usage']), (product_id, '400', '275', 1))
+        second = {**self.draft(), 'party': {**party, 'mobile': '9999900000'},
+                  'items': [{**item(price='275'), 'unit': 'box'}]}
+        self.api('finalize', second)
+        directory = self.api('catalog', {'kind': 'customers'})
+        self.assertEqual(len(directory), 1)
+        self.assertEqual(len(directory[0]['history']), 2)
+        self.assertEqual(len(self.api('catalog', {'kind': 'products'})), 2)
+        self.api('catalog-archive', {'kind': 'products', 'id': product_id, 'archived': True})
+        self.assertEqual(self.api('suggest', {'kind': 'products', 'field': 'description', 'query': 'training'}), [])
+
+    def test_reports_and_xlsx_use_saved_tax_totals_and_literal_text(self):
+        draft = {**self.draft(), 'date': '2026-12-02', 'party': {**PARTY, 'name': '=2+3'}}
+        original = self.api('finalize', draft)['record']
+        report = self.api('reports', {'date': '2026-12-02', 'period': 'financial'})
+        self.assertEqual((report['from'], report['to']), ('2026-04-01', '2027-03-31'))
+        self.assertEqual(report['totals']['gross'], original['result']['totals']['gross'])
+        self.assertEqual(report['gst'][-1]['tax'], original['result']['totals']['tax'])
+        response, file = self.call('api/book-xlsx', {'year': 2026, 'month': 12, 'filters': {'rate': '18'}})
+        self.assertEqual(response.status, 200)
+        self.assertIn('.xlsx', response.getheader('Content-Disposition'))
+        ns = {'s': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'}
+        with ZipFile(BytesIO(file)) as book:
+            meta = ElementTree.fromstring(book.read('xl/workbook.xml'))
+            self.assertEqual(len(meta.findall('.//s:sheet', ns)), 10)
+            self.assertIn(b'=2+3', book.read('xl/sharedStrings.xml'))
+            def cell(sheet, ref):
+                root = ElementTree.fromstring(book.read(f'xl/worksheets/sheet{sheet}.xml'))
+                return root.find(f".//s:c[@r='{ref}']/s:v", ns).text
+            self.assertEqual(cell(2, 'I2'), '2000')
+            self.assertEqual(cell(6, 'D2'), '1000')
+            self.assertEqual(cell(7, 'D2'), '1000')
+            self.assertEqual(cell(10, 'B2'), '1')
+            self.assertTrue(cell(2, 'A2').isdigit())
+            self.assertNotIn(b'<f>', book.read('xl/worksheets/sheet2.xml'))
+
+    def test_vault_automatic_and_secondary_copies_are_verified_and_restorable(self):
+        secondary = self.root.parent / 'secondary'
+        secondary.mkdir()
+        self.api('vault-secondary', {'folder': str(secondary)})
+        self.billing.vault.tick()
+        status = self.api('vault')
+        self.assertTrue(status['healthy'])
+        self.assertEqual(status['last']['copies'], 2)
+        name = status['last']['name']
+        self.assertEqual(self.api('verify-backup', {'name': name})['name'], name)
+        mirror = next((secondary / 'COUNTER-037-backups' / 'automatic').iterdir())
+        self.assertTrue(Store.validate_backup(mirror)['files'])
+        self.api('restore', {'name': name})
+        self.assertTrue(list(self.billing.recovery.iterdir()))

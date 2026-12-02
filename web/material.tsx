@@ -113,10 +113,11 @@ function useValue<T extends HTMLElement & { value: string }>(
   return ref;
 }
 
-export function Field({ label, value, onValue, id, type = 'text', disabled, readOnly, error, max, mode, className }: {
+export function Field({ label, value, onValue, id, type = 'text', disabled, readOnly, error, max, mode, className, controls, activeOption }: {
   label: string; value: string; onValue?: (value: string) => void; id?: string;
   type?: 'text' | 'textarea' | 'date' | 'search'; disabled?: boolean; readOnly?: boolean;
   error?: string; max?: number; mode?: 'decimal' | 'numeric' | 'tel'; className?: string;
+  controls?: string; activeOption?: string;
 }) {
   const ref = useValue<HTMLElementTagNameMap['md-outlined-text-field']>(value, 'input', next => {
     const characters = Array.from(next);
@@ -129,6 +130,7 @@ export function Field({ label, value, onValue, id, type = 'text', disabled, read
   return <md-outlined-text-field ref={ref} class={className} id={id} label={label} type={type}
     rows={type === 'textarea' ? 1 : undefined} disabled={disabled || undefined}
     readonly={readOnly || undefined} inputmode={mode}
+    aria-controls={controls} aria-activedescendant={activeOption}
     error={!!error || undefined} error-text={error} autocomplete="off" />;
 }
 

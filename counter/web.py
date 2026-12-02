@@ -6,6 +6,7 @@ from contextlib import closing
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+import os
 from mimetypes import guess_type
 from pathlib import Path
 import re
@@ -19,13 +20,17 @@ from PySide6.QtGui import QGuiApplication, QImage, QPainter
 from .document import HEIGHT, WIDTH, Document, export_pdf, render, write_pdf
 from .domain import STATES, BillingError, draft_data, final_values, item_data, new_draft, require
 from .fonts import load_fonts
+from . import catalog
 from .invoice_book import month_records, months
+from .sales import reports, workbook
+from .vault import Vault
 from .storage import Store
 
 
 PROJECT = Path(__file__).resolve().parents[1]
 DIST = PROJECT / 'dist'
 PRIVATE = PROJECT / 'private' / 'phase-01b'
+APP_DATA = Path(os.environ['LOCALAPPDATA']) / 'COUNTER-037' if 'LOCALAPPDATA' in os.environ else PRIVATE
 DEFAULT_PORT = 3037
 TEST_SERIES = 'TST'
 TEST_SETTING = 'phase_01b_test_data'
@@ -72,6 +77,15 @@ def open_test_store(root, *, seed_private=True):
         profile_path = PRIVATE / 'supplier-test-profile.json'
         if seed_private and not store.profile()['name'] and profile_path.is_file():
             store.save_profile({**json.loads(profile_path.read_text(encoding='utf-8')), 'series': TEST_SERIES})
+        if not store.setting('catalog_history_v1'):
+            with store.transaction():
+                if not store.setting('catalog_history_v1'):
+                    rows = store.db.execute("SELECT id,party,finalized FROM invoices ORDER BY finalized,id")
+                    for row in rows:
+                        items = [json.loads(item[0]) for item in store.db.execute(
+                            'SELECT snapshot FROM invoice_items WHERE invoice_id=? ORDER BY position', (row['id'],))]
+                        catalog.remember(store, {'party': json.loads(row['party']), 'items': items}, row['finalized'])
+                    store.set_setting('catalog_history_v1', True)
         return store
     except BaseException:
         store.close()
@@ -83,6 +97,7 @@ class Billing:
         self.store = store
         self.backups = store.root.parent / f'{store.root.name}-backups'
         self.recovery = store.root.parent / f'{store.root.name}-recovery'
+        self.vault = Vault(store, self.backups)
 
     def initialize(self):
         active = self.store.setting('active_draft')
@@ -91,10 +106,14 @@ class Billing:
         record = loaded or self.new()
         return {'profile': self.store.profile(), 'states': STATES, 'theme': self.store.setting('web_theme', 'light'),
                 'record': wire_record(record), 'saved': loaded is not None,
-                'preview': self.preview({'record': record, 'page': 0})}
+                'preview': self.preview({'record': record, 'page': 0}), 'preferences': self.preferences()}
 
     def new(self):
-        return new_draft(self.store.profile()['state'])
+        return new_draft(self.preferences()['supply'] or self.store.profile()['state'])
+
+    def preferences(self):
+        return {'supply': self.store.setting('default_supply', ''), 'auto_pdf': self.store.setting('auto_pdf', True),
+                'start_number': self.store.setting('test_sequence_start', 1)}
 
     def document(self, record):
         if record.get('number'):
@@ -135,8 +154,13 @@ class Billing:
     def backup_path(self, name):
         require(isinstance(name, str) and re.fullmatch(r'COUNTER-037-\d{8}-\d{6}-[0-9a-f]{6}', name),
                 'Select a test backup from the list.')
-        path = (self.backups / name).resolve()
-        require(path.parent == self.backups.resolve() and path.is_dir(), 'The selected test backup is missing.')
+        path = None
+        for folder, _ in self.vault.folders():
+            candidate = (folder / name).resolve()
+            if candidate.parent == folder.resolve() and candidate.is_dir():
+                path = candidate
+                break
+        require(path is not None, 'The selected test backup is missing.')
         self.store.validate_backup(path)
         uri = (path / 'counter.sqlite3').as_uri() + '?mode=ro&immutable=1'
         with closing(sqlite3.connect(uri, uri=True)) as backup:
@@ -149,6 +173,47 @@ class Billing:
     def action(self, action, data):
         store = self.store
         match action:
+            case 'catalog' | 'catalog-save' | 'catalog-archive' | 'suggest':
+                kind = data['kind']
+                require(kind in ('products', 'customers'), 'Choose a catalog.')
+                if action == 'catalog':
+                    return catalog.directory(store, kind)
+                if action == 'suggest':
+                    return catalog.suggestions(store, kind, data.get('query', ''), data.get('field', ''))
+                with store.transaction():
+                    if action == 'catalog-save':
+                        return {'id': catalog.save(store, kind, data['value'], data.get('id'))}
+                    require(type(data['archived']) is bool, 'Choose an archive status.')
+                    catalog.archive(store, kind, data['id'], data['archived'])
+                return {}
+            case 'recent-supply':
+                return [row[0] for row in store.db.execute("""
+                    SELECT supply FROM invoices GROUP BY supply ORDER BY max(finalized) DESC LIMIT 4
+                """)]
+            case 'reports':
+                return reports(store, data)
+            case 'preferences':
+                return {**self.preferences(), 'series': TEST_SERIES}
+            case 'preferences-save':
+                start = data.get('start_number', 1)
+                require(data['supply'] in ('', *STATES) and type(data['auto_pdf']) is bool and
+                        type(start) is int and 1 <= start <= 99999, 'Choose a starting number from 1 to 99,999.')
+                with store.transaction():
+                    store.set_setting('default_supply', data['supply'])
+                    store.set_setting('auto_pdf', data['auto_pdf'])
+                    store.set_setting('test_sequence_start', start)
+                return self.preferences()
+            case 'vault':
+                return self.vault.status()
+            case 'vault-backup':
+                return {'name': self.vault.create().name}
+            case 'vault-secondary':
+                self.vault.save_destination(data['folder'])
+                return {}
+            case 'vault-open':
+                self.backups.mkdir(exist_ok=True, parents=True)
+                os.startfile(self.backups)
+                return {}
             case 'initialize':
                 return self.initialize()
             case 'new':
@@ -273,7 +338,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.local_host is None:
             self.reply_json(403, {'error': 'Use the local Billing Studio address.'})
             return
-        if self.path == '/' or re.fullmatch(r'/invoice-book(?:/\d{4}(?:/\d{2})?)?/?', self.path):
+        if self.path in ('/', '/products', '/customers', '/reports', '/data-vault', '/settings') or re.fullmatch(r'/invoice-book(?:/\d{4}(?:/\d{2})?)?/?', self.path):
             name = 'index.html'
         elif re.fullmatch(r'/assets/[a-zA-Z0-9_.-]+', self.path):
             name = self.path[1:]
@@ -304,6 +369,10 @@ class Handler(BaseHTTPRequestHandler):
             if action == 'export':
                 pdf, filename = self.server.billing.export(data)
                 self.reply(200, pdf, 'application/pdf', filename=filename)
+            elif action == 'book-xlsx':
+                content = workbook(self.server.billing.store, data)
+                self.reply(200, content, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                           filename=f"Invoice-Book-{data['year']}-{data['month']:02}.xlsx")
             else:
                 self.reply_json(200, self.server.billing.action(action, data))
         except BillingError as error:
@@ -314,6 +383,11 @@ class Handler(BaseHTTPRequestHandler):
             self.reply_json(500, {'error': 'Could not complete the operation. Check local storage and retry.'})
 
 
+class LocalServer(HTTPServer):
+    def service_actions(self):
+        self.billing.vault.tick()
+
+
 def serve(port, root):
     app = QGuiApplication([sys.argv[0]])
     load_fonts(app)
@@ -321,7 +395,7 @@ def serve(port, root):
     lock = QLockFile(str(root / 'studio.lock'))
     require(lock.tryLock(0), 'Billing Studio is already using this test directory.')
     try:
-        with closing(open_test_store(root)) as store, HTTPServer(('127.0.0.1', port), Handler) as server:
+        with closing(open_test_store(root)) as store, LocalServer(('127.0.0.1', port), Handler) as server:
             server.billing = Billing(store)
             host = '127.0.0.1' if port == 0 else 'localhost'
             print(f'http://{host}:{server.server_port}/', flush=True)
@@ -333,11 +407,14 @@ def serve(port, root):
 def main():
     parser = ArgumentParser(description='COUNTER-037 Material Web test workspace')
     parser.add_argument('--port', type=int)
-    parser.add_argument('--data-dir', type=Path, default=PRIVATE / 'test-data')
+    parser.add_argument('--data-dir', type=Path, default=APP_DATA / 'browser-dev')
+    parser.add_argument('--workspace', type=Path, default=PROJECT)
     parser.add_argument('--desktop', action='store_true')
     args = parser.parse_args()
     root = args.data_dir.resolve()
-    require(PRIVATE.resolve() in root.parents, 'Choose a testing directory under private/phase-01b.')
+    require(args.workspace.resolve() == PROJECT, 'Start Billing Studio from the selected source workspace.')
+    require(PRIVATE.resolve() in root.parents or APP_DATA.resolve() in root.parents,
+            'Choose a COUNTER-037 local testing directory.')
     require((DIST / 'index.html').is_file(), 'Build Billing Studio with npm.cmd run build first.')
     if args.desktop:
         from .web_desktop import launch
