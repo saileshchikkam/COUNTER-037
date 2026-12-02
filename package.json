@@ -1,0 +1,26 @@
+{
+  "name": "counter-037",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "npm@11.17.0",
+  "scripts": {
+    "dev": "npm run build && python -m counter.web --data-dir private/phase-01b/browser-dev",
+    "start": "python -m counter.web --desktop",
+    "preview": "python -m counter.web",
+    "start:legacy": "python -m counter",
+    "test": "python scripts/verify.py",
+    "check": "node node_modules/typescript/bin/tsc --noEmit && python -m compileall -q counter tests scripts",
+    "build": "node node_modules/vite/bin/vite.js build"
+  },
+  "dependencies": {
+    "@material/web": "2.5.0",
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "18.3.31",
+    "@types/react-dom": "18.3.7",
+    "typescript": "5.9.3",
+    "vite": "6.4.3"
+  }
+}

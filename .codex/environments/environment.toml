@@ -1,0 +1,11 @@
+version = 1
+name = "COUNTER-037"
+
+[setup]
+script = ""
+
+[[actions]]
+name = "Run"
+icon = "run"
+command = "powershell.exe -NoProfile -File .codex/Start-BillingStudio.ps1"
+platform = "win32"

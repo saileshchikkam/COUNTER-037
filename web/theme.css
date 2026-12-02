@@ -1,0 +1,123 @@
+@font-face {
+  font-family: 'Google Sans Flex';
+  src: url('./fonts/google-sans-flex-400.ttf') format('truetype');
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Google Sans Flex';
+  src: url('./fonts/google-sans-flex-500.ttf') format('truetype');
+  font-weight: 500;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Google Sans Flex';
+  src: url('./fonts/google-sans-flex-600.ttf') format('truetype');
+  font-weight: 600;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Google Sans Flex';
+  src: url('./fonts/google-sans-flex-700.ttf') format('truetype');
+  font-weight: 700;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light;
+  --ink: #111111;
+  --charcoal: #303030;
+  --grey: #777777;
+  --line: #e5e5e5;
+  --canvas: #f2f2f2;
+  --paper: #ffffff;
+  --field-corner: 1px;
+  --md-sys-color-primary: var(--ink);
+  --md-sys-color-on-primary: var(--paper);
+  --md-sys-color-primary-container: var(--line);
+  --md-sys-color-on-primary-container: var(--ink);
+  --md-sys-color-secondary: var(--charcoal);
+  --md-sys-color-on-secondary: var(--paper);
+  --md-sys-color-secondary-container: var(--line);
+  --md-sys-color-on-secondary-container: var(--ink);
+  --md-sys-color-surface: var(--canvas);
+  --md-sys-color-surface-container-lowest: var(--paper);
+  --md-sys-color-surface-container-low: var(--canvas);
+  --md-sys-color-surface-container: var(--line);
+  --md-sys-color-surface-container-high: #dddddd;
+  --md-sys-color-surface-container-highest: #d4d4d4;
+  --md-sys-color-on-surface: var(--ink);
+  --md-sys-color-on-surface-variant: var(--charcoal);
+  --md-sys-color-outline: var(--grey);
+  --md-sys-color-outline-variant: #d0d0d0;
+  --md-sys-color-error: #a82520;
+  --md-sys-color-on-error: var(--paper);
+  --md-sys-color-error-container: #ffe3dc;
+  --md-sys-color-on-error-container: #75201b;
+  --md-sys-color-inverse-surface: var(--charcoal);
+  --md-sys-color-inverse-on-surface: var(--paper);
+  --md-sys-color-inverse-primary: var(--line);
+  --md-sys-color-shadow: #000000;
+  --md-sys-color-scrim: #000000;
+  --chrome-background: var(--paper);
+  --chrome-foreground: var(--ink);
+  --chrome-muted: var(--charcoal);
+  --chrome-line: var(--line);
+  --paper-shadow: 0 1px 5px #0002;
+  --md-menu-container-shape: var(--field-corner);
+  --md-dialog-container-shape: var(--field-corner);
+  --ui-font: 'Google Sans Flex', 'Segoe UI', sans-serif;
+  --md-ref-typeface-brand: var(--ui-font);
+  --md-ref-typeface-plain: var(--ui-font);
+  --md-sys-typescale-label-large-font: var(--ui-font);
+  --md-sys-typescale-label-large-size: 15px;
+  --md-sys-typescale-label-large-weight: 600;
+  --md-sys-typescale-body-large-font: var(--ui-font);
+  --md-sys-typescale-body-large-size: 16px;
+  --md-sys-typescale-body-large-weight: 400;
+  --md-outlined-text-field-container-shape: var(--field-corner);
+  --md-outlined-select-text-field-container-shape: var(--field-corner);
+  --md-outlined-text-field-container-height: 50px;
+  --md-outlined-select-text-field-container-height: 50px;
+  --md-outlined-text-field-input-text-size: 17px;
+  --md-outlined-text-field-label-text-size: 16px;
+  --md-outlined-select-text-field-input-text-size: 16px;
+  --md-outlined-select-text-field-label-text-size: 16px;
+  --md-filled-button-container-height: 38px;
+  --md-filled-tonal-button-container-height: 38px;
+  --md-outlined-button-container-height: 38px;
+  --md-text-button-container-height: 38px;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --md-sys-color-primary: var(--canvas);
+  --md-sys-color-on-primary: var(--ink);
+  --md-sys-color-primary-container: #424242;
+  --md-sys-color-on-primary-container: var(--paper);
+  --md-sys-color-secondary: #c6c6c6;
+  --md-sys-color-on-secondary: var(--ink);
+  --md-sys-color-secondary-container: #424242;
+  --md-sys-color-on-secondary-container: var(--canvas);
+  --md-sys-color-surface: var(--ink);
+  --md-sys-color-surface-container-lowest: #191919;
+  --md-sys-color-surface-container-low: #202020;
+  --md-sys-color-surface-container: var(--charcoal);
+  --md-sys-color-surface-container-high: #3a3a3a;
+  --md-sys-color-surface-container-highest: #454545;
+  --md-sys-color-on-surface: var(--canvas);
+  --md-sys-color-on-surface-variant: #c6c6c6;
+  --md-sys-color-outline: #929292;
+  --md-sys-color-outline-variant: #525252;
+  --md-sys-color-error: #ffb4aa;
+  --md-sys-color-on-error: #690006;
+  --md-sys-color-error-container: #622323;
+  --md-sys-color-on-error-container: #ffded9;
+  --md-sys-color-inverse-surface: var(--canvas);
+  --md-sys-color-inverse-on-surface: var(--ink);
+  --md-sys-color-inverse-primary: var(--charcoal);
+  --chrome-background: #191919;
+  --chrome-foreground: var(--canvas);
+  --chrome-muted: #c6c6c6;
+  --chrome-line: #383838;
+}

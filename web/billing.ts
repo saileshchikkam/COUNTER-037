@@ -1,0 +1,160 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+
+export type Party = { name: string; mobile: string; gstin: string; address: string };
+export type Profile = { name: string; gstin: string; address: string; phone: string;
+  state: string; series: string; bank: string; terms: string };
+export type RateValue = 5 | 18;
+export type TaxType = 'intrastate' | 'interstate';
+export const taxLabels: Record<TaxType, string> = { intrastate: 'CGST + SGST', interstate: 'IGST' };
+export type Entry = { description: string; hsn: string; rate: RateValue | null;
+  quantity: string; unit: string; list_price: string; price: string };
+export type Item = Entry & { rate: RateValue };
+type Tax = { gross: string; taxable: string; tax: string; cgst: string | null; sgst: string | null; igst: string | null };
+export type Result = { totals: Tax; lines: string[]; groups: (Tax & { rate: RateValue })[] };
+type RecordBase = { id: string; date: string; supply: string; reverse: boolean; party: Party; items: Item[];
+  tax_type?: TaxType; correction_of?: string };
+export type Draft = RecordBase & { revision: number; edit_index: number; entry: Partial<Entry> };
+export type Issued = RecordBase & { number: string; result: Result; profile: Profile; document: { status: string } };
+export type Invoice = Draft | Issued;
+export type Preview = { page: number; pages: number; image: string; result: Result };
+export type Theme = 'light' | 'dark';
+export type Initial = { profile: Profile; states: Record<string, string>; record: Invoice; theme: Theme; preview: Preview; saved: boolean };
+export const emptyEntry: Entry = { description: '', hsn: '', rate: null, quantity: '', unit: '', list_price: '', price: '' };
+export const isIssued = (record: Invoice): record is Issued => 'number' in record;
+export const errorMessage = (error: unknown) => error instanceof Error ? error.message : 'The operation could not be completed.';
+
+const rupees = new Intl.NumberFormat('en-IN');
+export function money(paise?: string | null) {
+  if (paise == null) return '—';
+  const value = BigInt(paise);
+  return '₹' + rupees.format(value / 100n) + '.' + String(value % 100n).padStart(2, '0');
+}
+
+async function request(action: string, data: object, options?: RequestInit) {
+  const response = await fetch('/api/' + action, {
+    ...options, method: 'POST', body: JSON.stringify(data),
+    headers: { 'X-Counter-037': 'billing', 'Content-Type': 'application/json' },
+  });
+  if (!response.ok) {
+    const result = await response.json().catch(() => ({}));
+    throw Error(result.error || 'Billing Studio could not reach the local data service.');
+  }
+  return response;
+}
+
+export async function api<T>(action: string, data: object = {}, options?: RequestInit): Promise<T> {
+  return (await request(action, data, options)).json();
+}
+
+export async function download(record: Invoice) {
+  const response = await request('export', record);
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = response.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)?.[1] || 'COUNTER-037-TEST.pdf';
+  document.body.append(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+}
+
+export async function openPrintable(record: Promise<Invoice>) {
+  const tab = window.open('about:blank', '_blank');
+  if (!tab) {
+    await download(await record);
+    return;
+  }
+  tab.opener = null;
+  try {
+    const response = await request('export', await record);
+    const url = URL.createObjectURL(await response.blob());
+    tab.location.replace(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 120_000);
+  } catch (error) {
+    tab.close();
+    throw error;
+  }
+}
+
+type SaveState = 'new' | 'unsaved' | 'saving' | 'saved' | 'failed' | 'issued';
+
+export function useDraft(initial: Invoice, saved: boolean, report: (error: unknown) => void) {
+  const [record, setRecord] = useState(initial);
+  const [status, setStatus] = useState<SaveState>(isIssued(initial) ? 'issued' : saved ? 'saved' : 'new');
+  const current = useRef(initial);
+  const lastSaved = useRef(!isIssued(initial) && saved ? initial.revision : -1);
+  const scheduled = useRef<number>();
+  const queue = useRef<Promise<boolean>>(Promise.resolve(true));
+
+  const save = useCallback((force = false) => {
+    window.clearTimeout(scheduled.current);
+    scheduled.current = undefined;
+    const snapshot = current.current;
+    if (isIssued(snapshot)) return Promise.resolve(true);
+    const operation = async () => {
+      if (current.current.id !== snapshot.id) return true;
+      if (lastSaved.current >= snapshot.revision || (!force && snapshot.revision === 0)) return true;
+      setStatus('saving');
+      try {
+        await api('save', snapshot);
+        if (current.current.id === snapshot.id && !isIssued(current.current)) {
+          lastSaved.current = snapshot.revision;
+          setStatus(current.current.revision === snapshot.revision ? 'saved' : 'unsaved');
+        }
+        return true;
+      } catch (error) {
+        if (current.current.id === snapshot.id) {
+          setStatus('failed');
+          report(error);
+        }
+        return false;
+      }
+    };
+    queue.current = queue.current.then(operation);
+    return queue.current;
+  }, [report]);
+
+  const update = useCallback((patch: Partial<Omit<Draft, 'id' | 'revision'>>) => {
+    if (isIssued(current.current)) return;
+    const next = { ...current.current, ...patch, revision: current.current.revision + 1 };
+    current.current = next;
+    setRecord(next);
+    setStatus('unsaved');
+    if (scheduled.current === undefined) scheduled.current = window.setTimeout(() => { void save(); }, 600);
+  }, [save]);
+
+  const load = useCallback((invoice: Invoice, saved: boolean) => {
+    window.clearTimeout(scheduled.current);
+    scheduled.current = undefined;
+    current.current = invoice;
+    lastSaved.current = !isIssued(invoice) && saved ? invoice.revision : -1;
+    setStatus(isIssued(invoice) ? 'issued' : saved ? 'saved' : 'new');
+    setRecord(invoice);
+  }, []);
+
+  const dirty = () => !isIssued(current.current) && current.current.revision > Math.max(0, lastSaved.current);
+
+  useEffect(() => {
+    const unload = (event: BeforeUnloadEvent) => {
+      if (dirty()) {
+        event.preventDefault();
+        event.returnValue = true;
+      }
+    };
+    const hidden = () => { if (document.hidden && dirty()) void save(); };
+    const flush = async () => {
+      document.documentElement.dataset.closeState = 'pending';
+      document.documentElement.dataset.closeState = await save() ? 'ready' : 'failed';
+    };
+    window.addEventListener('beforeunload', unload);
+    document.addEventListener('visibilitychange', hidden);
+    document.addEventListener('counter:flush', flush);
+    return () => {
+      window.removeEventListener('beforeunload', unload);
+      document.removeEventListener('visibilitychange', hidden);
+      document.removeEventListener('counter:flush', flush);
+      window.clearTimeout(scheduled.current);
+    };
+  }, [save]);
+  return { record, current, status, update, load, save, dirty, settled: () => queue.current };
+}

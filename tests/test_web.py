@@ -1,0 +1,320 @@
+import contextlib
+from http.client import HTTPResponse
+from io import BytesIO
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+
+from PySide6.QtGui import QImage
+from PySide6.QtPdf import QPdfDocument
+from PySide6.QtWidgets import QApplication
+
+from counter.domain import BillingError
+from counter.fonts import load_fonts
+from counter.storage import Store
+from counter.web import Billing, Handler, TEST_SETTING, open_test_store
+
+
+PROFILE = dict(name='Example Sporting Goods', gstin='37AAAAA0000A1Z0', state='37', series='TST',
+               address='1 Sample Road, Example City', phone='00000 00000',
+               bank='Example Bank\nA/C No.: 00000 | IFSC Code: TEST0000000',
+               terms='Goods once sold can not be taken back.')
+PARTY = dict(name='Example School Sports Club', address='24 Sample Lane, Example City', mobile='', gstin='')
+
+
+def item(quantity='4', price='250', rate=5):
+    return dict(description='Practice ball', hsn='9506', rate=rate, quantity=quantity, unit='pcs',
+                list_price='600', price=price)
+
+
+class BufferedConnection:
+    """Exercise BaseHTTPRequestHandler framing with an in-memory bidirectional connection."""
+
+    def __init__(self, payload):
+        self.input = payload
+        self.output = bytearray()
+
+    def makefile(self, mode, *_):
+        if mode == 'rb':
+            return BytesIO(self.input)
+        raise AssertionError(mode)
+
+    def sendall(self, data):
+        self.output.extend(data)
+
+    def settimeout(self, _timeout):
+        pass
+
+
+class WebTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+        load_fonts(cls.app)
+
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve() / 'test-data'
+        self.store = open_test_store(self.root, seed_private=False)
+        self.addCleanup(lambda: self.store.close())
+        self.billing = Billing(self.store)
+        self.server = SimpleNamespace(server_port=3707, billing=self.billing)
+        self.store.save_profile(PROFILE)
+
+    def call(self, path, value=None, *, host='127.0.0.1:3707', origin='http://127.0.0.1:3707', method='POST'):
+        raw = json.dumps(value if value is not None else {}).encode()
+        headers = (f'{method} /{path} HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\n'
+                   f'X-Counter-037: billing\r\nContent-Type: application/json\r\n'
+                   f'Content-Length: {len(raw)}\r\nConnection: close\r\n\r\n')
+        request = BufferedConnection(headers.encode() + raw)
+        Handler(request, ('127.0.0.1', 1), self.server)
+        response = HTTPResponse(BufferedConnection(request.output))
+        response.begin()
+        content = response.read()
+        return response, json.loads(content) if response.getheader('Content-Type', '').startswith('application/json') else content
+
+    def api(self, action, value=None):
+        response, content = self.call('api/' + action, value)
+        self.assertEqual(response.status, 200, content if response.status != 200 else '')
+        return content
+
+    def draft(self):
+        return {**self.api('new'), 'party': PARTY, 'items': [item(), item('2', '500', 18)], 'revision': 1}
+
+    def pdf_text(self, content):
+        path = self.root / 'inspection.pdf'
+        path.write_bytes(content)
+        pdf = QPdfDocument()
+        self.assertEqual(pdf.load(str(path)), QPdfDocument.Error.None_)
+        size = pdf.pagePointSize(0)
+        self.assertAlmostEqual(size.width(), 595, delta=1)
+        self.assertAlmostEqual(size.height(), 842, delta=1)
+        body = '\n'.join(pdf.getAllText(page).text() for page in range(pdf.pageCount()))
+        pdf.close()
+        return body
+
+    def test_http_bridge_rejects_foreign_origins_hosts_and_paths(self):
+        response, initial = self.call('api/initialize', host='localhost:3707', origin='http://localhost:3707')
+        self.assertEqual(response.status, 200)
+        self.assertEqual(initial['preview']['pages'], 1)
+        self.assertEqual(self.call('api/initialize', host='localhost:3707')[0].status, 403)
+        self.assertEqual(self.call('api/initialize', origin='https://elsewhere.example')[0].status, 403)
+        self.assertEqual(self.call('api/initialize', host='elsewhere.example:3707')[0].status, 403)
+        self.assertEqual(self.call('assets/../../counter.sqlite3', method='GET')[0].status, 404)
+        self.assertEqual(self.call('api/discard', method='GET')[0].status, 404)
+
+    def test_initial_preview_has_private_supplier_fields_separate_from_party(self):
+        initial = self.api('initialize')
+        self.assertEqual(initial['profile']['gstin'], PROFILE['gstin'])
+        self.assertEqual(initial['record']['party']['gstin'], '')
+        self.assertEqual(initial['preview']['pages'], 1)
+        self.assertTrue(self.store.setting(TEST_SETTING))
+
+    def test_mixed_rates_and_6000_rounding(self):
+        expected = dict(gross='200000', taxable='179984', tax='20016', cgst='10008', sgst='10008', igst=None)
+        self.assertEqual(self.api('validate', self.draft())['totals'], expected)
+        draft = self.draft()
+        draft['items'] = [item('3', '1000'), item('3', '1000', 18)]
+        result = self.api('validate', draft)
+        expected.update(gross='600000', taxable='539951', tax='60049', cgst='30025', sgst='30024')
+        self.assertEqual(result['totals'], expected)
+        for group in result['groups']:
+            self.assertEqual(int(group['tax']), int(group['cgst']) + int(group['sgst']))
+            self.assertEqual(int(group['gross']), int(group['taxable']) + int(group['tax']))
+
+    def test_edit_delete_and_interstate_preview(self):
+        from base64 import b64decode
+        draft = self.draft()
+        draft['items'][0] = self.api('item', item('2', '700', 18))['item']
+        del draft['items'][1]
+        draft['supply'] = '33'
+        preview = self.api('preview', {'record': draft, 'page': 30})
+        self.assertEqual(preview['page'], 0)
+        self.assertEqual([group['rate'] for group in preview['result']['groups']], [18])
+        self.assertIsNone(preview['result']['totals']['cgst'])
+        self.assertEqual(preview['result']['totals']['tax'], preview['result']['totals']['igst'])
+        self.assertFalse(QImage.fromData(b64decode(preview['image'])).isNull())
+        pdf = self.pdf_text(self.api('export', draft))
+        self.assertNotIn('5%', pdf)
+        self.assertIn('18%', pdf)
+        self.assertIn('Total', pdf)
+
+    def test_autosave_recovers_pending_entry_and_rejects_stale_revision(self):
+        draft = self.draft()
+        draft['entry'] = {'description': 'Partially entered product'}
+        self.api('save', draft)
+        with contextlib.closing(open_test_store(self.root, seed_private=False)) as reopened:
+            recovery = Billing(reopened).initialize()['record']
+        self.assertEqual(recovery['entry']['description'], draft['entry']['description'])
+        self.assertEqual(recovery['items'], draft['items'])
+        response, _ = self.call('api/save', {**draft, 'revision': 0})
+        self.assertEqual(response.status, 422)
+
+    def test_customer_and_product_persistence(self):
+        customer = self.api('customer-save', {'value': PARTY})['id']
+        result = self.api('product-save', {'value': item()})['id']
+        with contextlib.closing(open_test_store(self.root, seed_private=False)) as reopened:
+            self.assertEqual(reopened.customers(), [(customer, PARTY)])
+            self.assertEqual(reopened.products(), [(result, item(quantity='1'))])
+
+    def test_new_invoice_recovers_after_reload_and_quantity_increment_preserves_decimal(self):
+        issued = self.api('finalize', self.draft())['record']
+        blank = self.api('new')
+        self.assertNotEqual(blank['id'], issued['id'])
+        self.assertEqual(self.api('initialize')['record']['id'], blank['id'])
+        change = self.api('item-increment', item(quantity='1.125'))['item']
+        self.assertEqual(change['quantity'], '2.125')
+        self.assertEqual(self.call('api/item-increment', item(quantity='999999'))[0].status, 422)
+
+    def test_export_finalize_duplicate_and_open_record(self):
+        draft = self.draft()
+        self.api('save', draft)
+        self.assertIn('DRAFT', self.pdf_text(self.api('export', draft)))
+        original = self.api('finalize', draft)['record']
+        duplicate = self.api('finalize', draft)['record']
+        self.assertEqual(original['number'], duplicate['number'])
+        self.assertEqual(original['document']['status'], 'ready')
+        self.assertTrue(original['number'].startswith('TST/'))
+        self.assertEqual(len(self.api('records')['issued']), 1)
+        actual = self.api('record', {'id': original['id'], 'issued': True})
+        self.assertEqual(actual, original)
+        content = self.api('export', actual)
+        pdf = self.pdf_text(content)
+        self.assertIn('Original Copy', pdf)
+        self.assertIn('TEST DOCUMENT', pdf)
+        self.assertIn('1,799.84', pdf)
+        self.assertEqual(content, (self.root / actual['document']['location']).read_bytes())
+
+    def test_backup_verify_restore_and_validate_synthetic_only(self):
+        draft = self.draft()
+        self.api('save', draft)
+        name = self.api('backup')['name']
+        self.assertEqual(self.api('verify-backup', {'name': name})['name'], name)
+        self.api('save', {**draft, 'revision': 2, 'items': []})
+        restored = self.api('restore', {'name': name})
+        self.assertEqual(restored['record']['items'], draft['items'])
+        self.assertEqual(restored['record']['revision'], 1)
+        self.assertEqual(len(list(self.billing.recovery.iterdir())), 1)
+        self.assertEqual(self.call('api/restore', {'name': '../bad'})[0].status, 422)
+
+    def test_existing_schema_compatibility_with_production_write_protection(self):
+        old_root = self.root.parent / 'old'
+        with contextlib.closing(Store(old_root)) as original:
+            original.save_profile(PROFILE)
+            original.save_draft(self.draft())
+        with self.assertRaisesRegex(BillingError, 'testing directory'):
+            open_test_store(old_root)
+        with contextlib.closing(Store(old_root)) as compatible:
+            self.assertEqual(len(compatible.initial_draft()['items']), 2)
+            self.assertIsNone(compatible.setting(TEST_SETTING))
+
+    def test_exact_money_transport_above_javascript_safe_integer(self):
+        draft = self.draft()
+        draft['items'] = [item('999999', '99999999', 18)] * 30
+        result = self.api('validate', draft)
+        self.assertGreater(int(result['totals']['gross']), 2**53)
+        self.assertEqual(int(result['totals']['gross']), sum(map(int, result['lines'])))
+
+    def test_explicit_tax_type_preserves_inclusive_totals_and_guards_issuance(self):
+        draft = {**self.draft(), 'tax_type': 'interstate'}
+        self.api('save', draft)
+        self.assertEqual(self.api('initialize')['record']['tax_type'], 'interstate')
+        preview = self.api('preview', {'record': draft, 'page': 0})['result']['totals']
+        self.assertEqual((preview['gross'], preview['taxable'], preview['igst']), ('200000', '179984', '20016'))
+        self.assertIsNone(preview['cgst'])
+        response, failure = self.call('api/finalize', draft)
+        self.assertEqual(response.status, 422)
+        self.assertIn('Select CGST + SGST', failure['error'])
+        self.assertIsNone(self.store.invoice(draft['id']))
+        updated = {**draft, 'revision': 2, 'supply': '33'}
+        self.assertEqual(self.api('validate', updated)['totals'], preview)
+        issued = self.api('finalize', updated)['record']
+        self.assertEqual(issued['tax_type'], 'interstate')
+        self.assertEqual(issued['result']['totals'], preview)
+        self.assertIn('IGST', self.pdf_text(self.api('export', issued)))
+
+    def test_book_uses_invoice_dates_and_keeps_financial_year_numbering(self):
+        december = self.api('finalize', {**self.draft(), 'date': '2025-12-02'})['record']
+        january = self.api('finalize', {**self.draft(), 'date': '2026-01-01'})['record']
+        april = self.api('finalize', {**self.draft(), 'date': '2026-04-01'})['record']
+        self.api('save', {**self.draft(), 'date': '2024-08-19'})
+        overview = self.api('book-year', {'year': 2025})
+        self.assertEqual(overview['years'], [2026, 2025, 2024])
+        self.assertEqual(len(overview['months']), 12)
+        self.assertEqual([month['count'] for month in overview['months']], [0] * 11 + [1])
+        monthly = self.api('book-month', {'year': 2025, 'month': 12})
+        self.assertEqual(monthly['days'][0]['date'], '2025-12-02')
+        self.assertEqual(monthly['days'][0]['records'][0]['number'], december['number'])
+        self.assertEqual(december['year'], january['year'])
+        self.assertNotEqual(january['year'], april['year'])
+
+    def test_book_combines_filters_and_distinguishes_invalid_gstin(self):
+        date = '2026-12-02'
+        def save_issued(supply, gstin):
+            draft = {**self.draft(), 'date': date, 'supply': supply,
+                     'party': {**PARTY, 'gstin': gstin, 'mobile': '+91 99999-00000'}}
+            return self.api('finalize', draft)['record']
+
+        retail = save_issued('37', '')
+        business = save_issued('33', '33BBBBB1111B1Z0')
+        save_issued('37', '37BBBBB1111B1Z0')
+        invalid = {**self.draft(), 'date': '2026-12-03', 'party': {**PARTY, 'gstin': 'INVALID'}}
+        self.api('save', invalid)
+        def filtered(**filters):
+            return self.api('book-month', {'year': 2026, 'month': 12, 'filters': filters})
+
+        for record, kind, customer in ((business, 'interstate', 'b2b'), (retail, 'intrastate', 'b2c')):
+            result = filtered(tax_type=kind, customer=customer, rate='18', query='9999900000', status='issued', **{'from': date, 'to': date})
+            self.assertEqual((result['monthly']['count'], result['filtered']['count']), (3, 1))
+            self.assertEqual(result['days'][0]['records'][0]['id'], record['id'])
+        invalid_result = filtered(status='draft')
+        self.assertEqual(invalid_result['days'][0]['records'][0]['customer'], 'invalid')
+        self.assertEqual(filtered(status='draft', customer='b2c')['count'], 0)
+        self.assertEqual(filtered(tax_type='interstate', customer='b2b', rate='5')['count'], 1)
+
+    def test_book_sums_mixed_rate_snapshots_and_excludes_drafts_and_voids(self):
+        draft = {**self.draft(), 'date': '2026-12-02'}
+        self.api('finalize', draft)
+        self.api('finalize', {**self.draft(), 'date': '2026-12-03', 'supply': '33'})
+        voided = self.api('finalize', {**self.draft(), 'date': '2026-12-03'})['record']
+        self.api('book-void', {'id': voided['id'], 'reason': 'Synthetic correction'})
+        self.api('save', {**self.draft(), 'date': '2026-12-04'})
+        report = self.api('book-month', {'year': 2026, 'month': 12})
+        five, eighteen, total = report['gst']
+        self.assertEqual((five['lines'], five['gross'], five['taxable'], five['tax']), (2, '200000', '190476', '9524'))
+        self.assertEqual((eighteen['lines'], eighteen['gross'], eighteen['taxable'], eighteen['tax']), (2, '200000', '169492', '30508'))
+        self.assertEqual((total['lines'], total['gross'], total['cgst'], total['sgst'], total['igst']),
+                         (4, '400000', '10008', '10008', '20016'))
+        self.assertEqual((report['count'], report['monthly']['count'], report['monthly']['tax']), (4, 2, '40032'))
+        self.assertEqual([day['date'] for day in report['days']], ['2026-12-04', '2026-12-03', '2026-12-02'])
+
+    def test_book_draft_crud_and_correction_do_not_change_original(self):
+        original = self.api('finalize', self.draft())['record']
+        key = original['id']
+        pdf = self.api('export', original)
+        correction = self.api('book-duplicate', {'id': key, 'correction': True})
+        self.assertEqual(correction['correction_of'], key)
+        self.assertNotEqual(correction['id'], key)
+        self.assertEqual(self.api('record', {'id': correction['id'], 'issued': False})['correction_of'], key)
+        self.assertEqual(self.api('record', {'id': key, 'issued': True, 'activate': False}), original)
+        self.assertEqual(self.store.setting('active_draft'), correction['id'])
+        revised = {**correction, 'revision': 1, 'party': {**PARTY, 'name': 'Corrected synthetic customer'}}
+        self.api('save', revised)
+        self.assertEqual(self.call('api/book-delete-draft', {'id': correction['id'], 'revision': 0})[0].status, 422)
+        issued = self.api('finalize', revised)['record']
+        self.assertEqual(issued['correction_of'], key)
+        self.assertNotEqual(issued['number'], original['number'])
+        duplicate = self.api('book-duplicate', {'id': key})
+        self.assertNotIn('correction_of', duplicate)
+        self.api('book-delete-draft', {'id': duplicate['id'], 'revision': 0})
+        self.assertIsNone(self.store.get_draft(duplicate['id']))
+        self.assertEqual(self.call('api/book-delete-draft', {'id': key, 'revision': 0})[0].status, 422)
+        self.assertEqual(self.call('api/book-void', {'id': key, 'reason': ' '})[0].status, 422)
+        self.api('book-void', {'id': key, 'reason': 'Synthetic void recorded'})
+        self.api('book-void', {'id': key, 'reason': 'Synthetic void recorded'})
+        self.assertEqual(self.store.db.execute("SELECT count(*) FROM audit WHERE event='invoice.test-voided'").fetchone()[0], 1)
+        self.assertEqual(self.api('record', {'id': key, 'issued': True}), original)
+        self.assertEqual(self.api('export', original), pdf)

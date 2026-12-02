@@ -1,0 +1,355 @@
+"""Local, test-only web bridge for Billing Studio."""
+
+from argparse import ArgumentParser
+from base64 import b64encode
+from contextlib import closing
+from decimal import Decimal
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+from mimetypes import guess_type
+from pathlib import Path
+import re
+import sqlite3
+import sys
+from uuid import uuid4
+
+from PySide6.QtCore import QBuffer, QIODevice, QLockFile
+from PySide6.QtGui import QGuiApplication, QImage, QPainter
+
+from .document import HEIGHT, WIDTH, Document, export_pdf, render, write_pdf
+from .domain import STATES, BillingError, draft_data, final_values, item_data, new_draft, require
+from .fonts import load_fonts
+from .invoice_book import month_records, months
+from .storage import Store
+
+
+PROJECT = Path(__file__).resolve().parents[1]
+DIST = PROJECT / 'dist'
+PRIVATE = PROJECT / 'private' / 'phase-01b'
+DEFAULT_PORT = 3037
+TEST_SERIES = 'TST'
+TEST_SETTING = 'phase_01b_test_data'
+MAX_BODY = 800_000
+AMOUNTS = ('gross', 'taxable', 'tax', 'cgst', 'sgst', 'igst')
+
+
+def wire_result(result):
+    def group(values):
+        return {key: str(value) if key in AMOUNTS and value is not None else value
+                for key, value in values.items()}
+
+    return {'lines': [str(paise) for paise in result['lines']],
+            'groups': [group(values) for values in result['groups']], 'totals': group(result['totals'])}
+
+
+def wire_record(record):
+    return {**record, 'result': wire_result(record['result'])} if 'result' in record else record
+
+
+def document_image(document, requested_page):
+    page = min(max(0, requested_page), len(document.pages) - 1)
+    image = QImage(WIDTH, HEIGHT, QImage.Format.Format_RGB32)
+    painter = QPainter(image)
+    try:
+        render(painter, document, page)
+    finally:
+        painter.end()
+    buffer = QBuffer()
+    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+    require(image.save(buffer, 'PNG'), 'Could not render the invoice preview.')
+    return {'page': page, 'pages': len(document.pages), 'image': b64encode(bytes(buffer.data())).decode('ascii')}
+
+
+def open_test_store(root, *, seed_private=True):
+    path = root / 'counter.sqlite3'
+    if path.exists():
+        with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as existing:
+            marker = existing.execute('SELECT value FROM settings WHERE key=?', (TEST_SETTING,)).fetchone()
+            require(marker == ('true',), 'Choose a new Phase 01B testing directory.')
+    store = Store(root)
+    try:
+        store.set_setting(TEST_SETTING, True)
+        profile_path = PRIVATE / 'supplier-test-profile.json'
+        if seed_private and not store.profile()['name'] and profile_path.is_file():
+            store.save_profile({**json.loads(profile_path.read_text(encoding='utf-8')), 'series': TEST_SERIES})
+        return store
+    except BaseException:
+        store.close()
+        raise
+
+
+class Billing:
+    def __init__(self, store):
+        self.store = store
+        self.backups = store.root.parent / f'{store.root.name}-backups'
+        self.recovery = store.root.parent / f'{store.root.name}-recovery'
+
+    def initialize(self):
+        active = self.store.setting('active_draft')
+        issued = self.store.setting('active_invoice')
+        loaded = self.store.get_draft(active) or self.store.invoice(issued)
+        record = loaded or self.new()
+        return {'profile': self.store.profile(), 'states': STATES, 'theme': self.store.setting('web_theme', 'light'),
+                'record': wire_record(record), 'saved': loaded is not None,
+                'preview': self.preview({'record': record, 'page': 0})}
+
+    def new(self):
+        return new_draft(self.store.profile()['state'])
+
+    def document(self, record):
+        if record.get('number'):
+            invoice = self.store.invoice(record['id'])
+            require(invoice is not None, 'The test invoice no longer exists.')
+            return Document.from_data(invoice, testing=True)
+        return Document.from_data(draft_data(record), self.store.profile(), testing=True)
+
+    def preview(self, data):
+        document = self.document(data['record'])
+        return {**document_image(document, data['page']), 'result': wire_result(document.result)}
+
+    def archive(self, invoice):
+        return self.store.archive(invoice, lambda path: write_pdf(path, Document.from_data(invoice, testing=True)))
+
+    def finalize(self, record):
+        require(self.store.profile()['series'] == TEST_SERIES, 'The testing invoice series must be TST.')
+        invoice = self.store.finalize(record)
+        try:
+            self.archive(invoice)
+        except (OSError, BillingError, RuntimeError):
+            return {'record': wire_record(self.store.invoice(invoice['id'])),
+                    'warning': 'Test invoice finalized. Export PDF to retry the archive.'}
+        return {'record': wire_record(self.store.invoice(invoice['id']))}
+
+    def export(self, record):
+        document = self.document(record)
+        name = document.data['number'].replace('/', '_') if document.issued else document.data['id'][:8]
+        filename = f'COUNTER-037-TEST-{name}.pdf'
+        if document.issued:
+            return self.archive(document.data).read_bytes(), filename
+        output = self.store.root / 'exports'
+        output.mkdir(exist_ok=True)
+        destination = output / filename
+        export_pdf(destination, document)
+        return destination.read_bytes(), filename
+
+    def backup_path(self, name):
+        require(isinstance(name, str) and re.fullmatch(r'COUNTER-037-\d{8}-\d{6}-[0-9a-f]{6}', name),
+                'Select a test backup from the list.')
+        path = (self.backups / name).resolve()
+        require(path.parent == self.backups.resolve() and path.is_dir(), 'The selected test backup is missing.')
+        self.store.validate_backup(path)
+        uri = (path / 'counter.sqlite3').as_uri() + '?mode=ro&immutable=1'
+        with closing(sqlite3.connect(uri, uri=True)) as backup:
+            marker = backup.execute('SELECT value FROM settings WHERE key=?', (TEST_SETTING,)).fetchone()
+            require(marker == ('true',) and not backup.execute(
+                'SELECT 1 FROM invoices WHERE number NOT LIKE ?', (TEST_SERIES + '/%',)).fetchone(),
+                'Select a backup created by the test workspace.')
+        return path
+
+    def action(self, action, data):
+        store = self.store
+        match action:
+            case 'initialize':
+                return self.initialize()
+            case 'new':
+                draft = self.new()
+                store.save_draft(draft)
+                return draft
+            case 'preview':
+                return self.preview(data)
+            case 'save':
+                store.save_draft(data)
+                return {'revision': data['revision']}
+            case 'discard':
+                store.discard(data['id'])
+                return {}
+            case 'item':
+                item = item_data(data)
+                return {'item': item}
+            case 'item-increment':
+                item = item_data(data)
+                quantity = format(Decimal(item['quantity']) + 1, 'f')
+                return {'item': item_data({**item, 'quantity': quantity})}
+            case 'customer-save':
+                return {'id': store.save_customer(data['value'], data.get('id'))}
+            case 'product-save':
+                return {'id': store.save_product(data['value'], data.get('id'))}
+            case 'customers':
+                return store.customers()
+            case 'products':
+                return {'saved': store.products(), 'recent': store.products(recent=True)}
+            case 'records':
+                return {'drafts': store.recent_drafts(), 'issued': store.recent_invoices()}
+            case 'book-year':
+                return months(store, data['year'])
+            case 'book-month':
+                return month_records(store, data)
+            case 'book-delete-draft':
+                require(type(data['revision']) is int, 'Refresh the Invoice Book before deleting.')
+                store.discard(data['id'], data['revision'])
+                return {'draft': self.new()}
+            case 'book-void':
+                store.void_test_invoice(data['id'], data['reason'])
+                return {}
+            case 'book-duplicate':
+                source = store.invoice(data['id']) or store.get_draft(data['id'])
+                require(source is not None, 'That record is no longer available.')
+                draft = {**self.new(), **{name: source[name] for name in ('party', 'items', 'supply')}}
+                if source.get('tax_type'):
+                    draft['tax_type'] = source['tax_type']
+                if data.get('correction'):
+                    require(store.setting(TEST_SETTING) is True and source.get('number', '').startswith('TST/'),
+                            'Corrections require an original test invoice.')
+                    draft['correction_of'] = source['id']
+                store.save_draft(draft)
+                return draft
+            case 'record':
+                record = (store.invoice(data['id']) if data['issued'] else store.get_draft(data['id']))
+                require(record is not None, 'That record is no longer available.')
+                if data.get('activate', True):
+                    with store.transaction():
+                        store.set_setting('active_draft', None if data['issued'] else data['id'])
+                        store.set_setting('active_invoice', data['id'] if data['issued'] else None)
+                return wire_record(record)
+            case 'profile':
+                return store.save_profile({**data, 'series': TEST_SERIES})
+            case 'theme':
+                require(data['theme'] in ('light', 'dark'), 'Unknown theme.')
+                store.set_setting('web_theme', data['theme'])
+                return {}
+            case 'validate':
+                return wire_result(final_values(data, store.profile())[2])
+            case 'finalize':
+                return self.finalize(data)
+            case 'backup':
+                return {'name': store.backup(self.backups).name}
+            case 'backups':
+                return sorted((path.name for path in self.backups.glob('COUNTER-037-*') if path.is_dir()), reverse=True)
+            case 'verify-backup':
+                return {'name': self.backup_path(data['name']).name}
+            case 'restore':
+                store.restore(self.backup_path(data['name']), self.recovery)
+                return self.initialize()
+            case _:
+                raise BillingError('Unknown Billing Studio operation.')
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(5)
+
+    @property
+    def local_host(self):
+        host = self.headers.get('Host')
+        port = self.server.server_port
+        return host if host in (f'localhost:{port}', f'127.0.0.1:{port}') else None
+
+    def reply(self, status, body, content_type, *, filename=None):
+        self.send_response(status)
+        self.send_header('Content-Type', content_type)
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Referrer-Policy', 'no-referrer')
+        self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self'; "
+                         "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+                         "frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
+        if filename:
+            self.send_header('Content-Disposition', f'attachment; filename="{filename}"')
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            pass
+
+    def reply_json(self, status, data):
+        self.reply(status, json.dumps(data, ensure_ascii=False).encode('utf-8'), 'application/json; charset=utf-8')
+
+    def do_GET(self):
+        if self.local_host is None:
+            self.reply_json(403, {'error': 'Use the local Billing Studio address.'})
+            return
+        if self.path == '/' or re.fullmatch(r'/invoice-book(?:/\d{4}(?:/\d{2})?)?/?', self.path):
+            name = 'index.html'
+        elif re.fullmatch(r'/assets/[a-zA-Z0-9_.-]+', self.path):
+            name = self.path[1:]
+        else:
+            self.reply_json(404, {'error': 'Page unavailable.'})
+            return
+        target = DIST / name
+        if not target.is_file():
+            self.reply_json(404, {'error': 'Build Billing Studio with npm.cmd run build first.'})
+            return
+        content_type = 'text/javascript' if target.suffix == '.js' else guess_type(target)[0]
+        self.reply(200, target.read_bytes(), content_type or 'application/octet-stream')
+
+    def do_POST(self):
+        if (self.local_host is None or
+                self.headers.get('Origin') != f'http://{self.local_host}' or
+                self.headers.get('X-Counter-037') != 'billing' or
+                self.headers.get_content_type() != 'application/json'):
+            self.reply_json(403, {'error': 'Use Billing Studio on localhost.'})
+            return
+        try:
+            require(self.path.startswith('/api/'), 'Unknown Billing Studio operation.')
+            length = int(self.headers.get('Content-Length', '0'))
+            require(0 < length <= MAX_BODY, 'Invalid request size.')
+            data = json.loads(self.rfile.read(length))
+            require(isinstance(data, dict), 'Invalid billing request.')
+            action = self.path.removeprefix('/api/')
+            if action == 'export':
+                pdf, filename = self.server.billing.export(data)
+                self.reply(200, pdf, 'application/pdf', filename=filename)
+            else:
+                self.reply_json(200, self.server.billing.action(action, data))
+        except BillingError as error:
+            self.reply_json(422, {'error': str(error)})
+        except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+            self.reply_json(400, {'error': 'Check the fields and retry the operation.'})
+        except (OSError, sqlite3.Error, RuntimeError):
+            self.reply_json(500, {'error': 'Could not complete the operation. Check local storage and retry.'})
+
+
+def serve(port, root):
+    app = QGuiApplication([sys.argv[0]])
+    load_fonts(app)
+    root.mkdir(parents=True, exist_ok=True)
+    lock = QLockFile(str(root / 'studio.lock'))
+    require(lock.tryLock(0), 'Billing Studio is already using this test directory.')
+    try:
+        with closing(open_test_store(root)) as store, HTTPServer(('127.0.0.1', port), Handler) as server:
+            server.billing = Billing(store)
+            host = '127.0.0.1' if port == 0 else 'localhost'
+            print(f'http://{host}:{server.server_port}/', flush=True)
+            server.serve_forever()
+    finally:
+        lock.unlock()
+
+
+def main():
+    parser = ArgumentParser(description='COUNTER-037 Material Web test workspace')
+    parser.add_argument('--port', type=int)
+    parser.add_argument('--data-dir', type=Path, default=PRIVATE / 'test-data')
+    parser.add_argument('--desktop', action='store_true')
+    args = parser.parse_args()
+    root = args.data_dir.resolve()
+    require(PRIVATE.resolve() in root.parents, 'Choose a testing directory under private/phase-01b.')
+    require((DIST / 'index.html').is_file(), 'Build Billing Studio with npm.cmd run build first.')
+    if args.desktop:
+        from .web_desktop import launch
+        return launch(root, args.port or 0)
+    serve(DEFAULT_PORT if args.port is None else args.port, root)
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        raise SystemExit(main())
+    except KeyboardInterrupt:
+        raise SystemExit(0)
+    except (BillingError, OSError, sqlite3.Error) as exc:
+        raise SystemExit(str(exc))
