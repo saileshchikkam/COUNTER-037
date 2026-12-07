@@ -194,6 +194,8 @@ class StudioTests(unittest.TestCase):
             self.assertEqual(reopened.issued['number'], w.issued['number'])
         finally:
             reopened.close()
+            reopened.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
     def test_pdf_overflow_long_text_and_grand_total_once(self):
         w = self.window

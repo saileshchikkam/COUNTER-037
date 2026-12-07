@@ -2,7 +2,7 @@
 
 ## Current release baseline
 
-The authoritative development branch is `codex/v0.6`. Stable `main` points to the audited Billing Studio and Invoice Book baseline at `d7a2770`. V0.6 implementation and its audit were published at `66ea66c` on the development branch. Keep the branch separate until the owner approves a merge.
+V0.6 was developed on `codex/v0.6`, building on the original stable baseline at `d7a2770`. The V0.6 implementation and first acceptance audit were published at `66ea66c`. The merge audit verified the fast-forward path to `main` and corrected cleanup in a native PDF test that aborted during Qt shutdown. The application and financial logic were unchanged by that test correction.
 
 ## Milestones
 
