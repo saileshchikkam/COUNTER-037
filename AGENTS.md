@@ -1,17 +1,27 @@
 # COUNTER-037 engineering guide
 
-Billing Studio opens directly and works offline. Keep business settings, documents, databases and backups outside Git. Use synthetic data in tests and walkthroughs.
+Billing Studio is an offline-first GST billing application. V0.6 is a local testing milestone.
 
-## Development workflow
+## Workspace and delivery
 
-- Use whichever authorized workspace provides reliable development access. Maintain one authoritative source directory and preserve the other as a backup. Synchronize safe source through `saileshchikkam/COUNTER-037` for version history.
-- Keep private business data, customer records, invoice templates, databases, PDFs, backups and secrets out of Git. Use only essential checks and avoid redundant runs.
-- Develop browser-first at [http://localhost:3037/](http://localhost:3037/). Finish each implementation by rebuilding or restarting as needed and verifying the application in a browser. Keep the healthy loopback server running across tasks. Codex handles the commands so the owner can open the preview directly.
-- Defer native desktop packaging until final approval. Use official Material Web components and centralized navy monochromatic tokens. Keep the UI focused on billing with clear hierarchy and purposeful controls.
-- Preserve GST Invoice v1.2 and the existing financial logic. Run only relevant checks and keep investigation and reporting focused.
+- Inspect Git status first and preserve existing changes. Use one authoritative authorized checkout. The current working copy is `D:\COUNTER-037`. Keep the OneDrive copy as a backup.
+- Synchronize safe source with `saileshchikkam/COUNTER-037` on a development branch. Owner approval is required before merging into stable `main`. Keep history intact.
+- Before staging or pushing, check the index and diff for private renderer modules, invoice masters, business or customer data, SQLite databases, backups, generated PDFs and spreadsheets, logs, dependencies and secrets. Keep them outside Git. Use synthetic data for tests and demonstrations.
+- Work browser-first at [http://localhost:3037/](http://localhost:3037/). Use the existing Codex Run action. For runtime changes, rebuild or restart as needed, verify the browser, and leave the healthy loopback server running.
+- Defer production deployment, packaging, and physical printing until owner approval. Keep the web bridge loopback-only and preserve its test marker and TST series guards.
 
-- Keep the editor, document preview and Billing Bar available without navigating through a dashboard. Use accessible labels, visible focus, compact section headings and centralized navy theme tokens. Remove decorative cards, gradients and copy that does not help someone issue an invoice.
-- Selling price includes GST. Use the versioned decimal engine and store integer paise. Preserve the separate List Price field and require an explicit action to copy it into Selling Price.
-- The invoice supports 5% and 18%. Keep the two bordered rate slots, leave unused slots blank, omit inapplicable tax amounts and retain the Total row. MRP and landline are excluded.
-- Keep issuance transactional and idempotent. Preserve the immutable invoice, business, party, item and tax snapshots. PDF generation and printing are recoverable operations after issuance.
-- Keep preview, PDF and print on the same document model and renderer. Any change to the approved v1.2 layout needs owner review. Exercise the real SQLite and PDF paths before declaring an issue fixed.
+## Product and financial contracts
+
+- Keep Billing Studio as the entry page. Keep the editor, A4 preview and Billing Bar available on the same screen. Use official Material Web components, centralized navy and monochromatic tokens, accessible labels, visible focus, and compact navigation.
+- Preserve GST Invoice v1.2. Layout changes need owner review. Keep both bordered rate slots, leave unused slots blank, omit inapplicable amounts, and retain Total. MRP and landline are excluded.
+- Prices include GST. Keep List Price separate from Selling Price and require an explicit action to copy it. Use the versioned decimal engine, half-up rounding, integer paise and the existing 5%/18% GST rules. Preserve place-of-supply validation and financial-year numbering.
+- Keep issuance transactional and idempotent. Preserve issued invoice, business, buyer, item, tax, and template snapshots. Keep draft operations revision-checked and finalized test voids audited. Protect historical amounts and invoice numbers.
+- Keep draft preview and PDF generation on the shared document model. View and export issued invoices from the checksum-verified archive. Recover a missing PDF only with its supported historical renderer. Preserve damaged bytes for investigation.
+- Invoice Book, Reports and XLSX must use saved snapshots. A rate filter selects whole invoices in the register and only the matching rate bucket on rate sheets. Exclude drafts and voids from issued sales.
+- Keep Data Vault on SQLite's backup API with checksum verification, recovery snapshots, and sequence protections. Test restoration and destructive operations only in disposable fixtures. Take a verified local backup before working on persistence or recovery.
+
+## Verification and records
+
+- Use focused checks for routine changes and the full suite at a release checkpoint. Exercise real SQLite, PDF, or XLSX paths when changing those workflows.
+- Update [engineering notes](docs/engineering.md) when architecture, paths, or operating procedures change. Record milestone changes in [development history](docs/development-history.md). Keep release evidence and pending checks under [docs/audits](docs/audits).
+- Use PASS, FAIL, BLOCKED and NOT RUN precisely. Keep backend, browser, document-reader and native desktop checks distinct. Never treat synthetic evidence as production approval.

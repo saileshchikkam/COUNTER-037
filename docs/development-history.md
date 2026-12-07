@@ -1,0 +1,22 @@
+# COUNTER-037 development history
+
+## Current release baseline
+
+The authoritative development branch is `codex/v0.6`. Stable `main` points to the audited Billing Studio and Invoice Book baseline at `d7a2770`. V0.6 implementation and its audit were published at `66ea66c` on the development branch. Keep the branch separate until the owner approves a merge.
+
+## Milestones
+
+- **Billing Studio baseline** established offline browser billing, local SQLite, GST-inclusive pricing, the approved A4 invoice, draft recovery, transactional TST issuance, archival and local backup.
+- **Phase 02A** added the tax-type selector and Invoice Book. It moved SQLite to schema 2 with date indexes and separate correction and void records while preserving invoices and financial-year sequences.
+- **V0.5** introduced the seven-page application, catalog memory, local suggestions, sales reports, XLSX exports, preferences and Data Vault. The authoritative test store moved to local application data after a verified copy.
+- **V0.6** improved address sizing and print validation, pasted whitespace, Invoice Book scrolling and saved PDF viewing, desktop-sized catalog dialogs, mobile identity and purchase history, XLSX scopes and restore of a missing original.
+
+## V0.6 verification and open items
+
+The full applicable suite passed 58 tests. Three focused tests passed again after the final customer-history update. All seven pages were reached on the local browser fixture. The reconstructed acceptance crosswalk counted 104 passes across 127 inventoried checks, with 23 not run. It records exactly which checks used backend, browser or document-reader evidence. [Acceptance audit](audits/V0.6-ACCEPTANCE-AUDIT.md)
+
+Native Microsoft Excel, physical printing, Windows Explorer folder display and remaining per-control browser and visual checks are pending. Finalized test records use audited void. Irreversible finalized deletion and bulk PDF ZIP were left out. The application remains a localhost TST testing release. The [18% GST diagnostic](audits/V0.6-18-PERCENT-GST-DIAGNOSTIC.md) records the cross-workflow reconciliation and the pending single-invoice question.
+
+## Maintaining this history
+
+Record meaningful changes to workflow, schema, numbering, calculations, templates and verification here. Link the implementation and evidence rather than duplicating logs. Keep working business data, test databases, backup manifests and generated documents in their local ignored locations.
