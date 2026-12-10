@@ -345,6 +345,19 @@ class Billing:
                 return self.preferences()
             case 'numbering' | 'numbering-preview' | 'numbering-save':
                 year = year_for_date(data['date']) if 'date' in data and action == 'numbering' else configured_year(data['year'])
+                if action == 'numbering':
+                    return store.numbering_style(year, TEST_SERIES)
+                if data.get('style') is True:
+                    if action == 'numbering-preview':
+                        if data.get('legacy_forward') is True:
+                            return store.reconcile_legacy_numbering(year, TEST_SERIES, data)
+                        return store.numbering_style(year, TEST_SERIES, data)
+                    with store.transaction():
+                        if data.get('legacy_forward') is True:
+                            store.reconcile_legacy_numbering(year, TEST_SERIES, data, save=True)
+                        else:
+                            store.numbering_style(year, TEST_SERIES, data, save=True)
+                    return store.numbering_style(year, TEST_SERIES)
                 if action == 'numbering-save':
                     return store.configure_numbering(year, TEST_SERIES, data)
                 return store.numbering(year, TEST_SERIES, data if action == 'numbering-preview' else None)
@@ -423,7 +436,7 @@ class Billing:
                 if source.get('tax_type'):
                     draft['tax_type'] = source['tax_type']
                 if data.get('correction'):
-                    require(store.setting(TEST_SETTING) is True and source.get('number', '').startswith('TST/'),
+                    require(store.setting(TEST_SETTING) is True and store.invoice(data['id']) is not None,
                             'Corrections require an original test invoice.')
                     draft['correction_of'] = source['id']
                 store.save_draft(draft)
@@ -459,8 +472,10 @@ class Billing:
                 source = self.backup_path(data['name'])
                 uri = (source / 'counter.sqlite3').as_uri() + '?mode=ro&immutable=1'
                 with closing(sqlite3.connect(uri, uri=True)) as copy:
+                    format_column = ('coalesce(display_number,number)' if copy.execute('PRAGMA user_version').fetchone()[0] >= 3
+                                     else 'number')
                     known = {self.documents.pdf_path(dict(number=number, date=issued))
-                             for number, issued in copy.execute('SELECT number,issue_date FROM invoices')}
+                             for number, issued in copy.execute(f'SELECT {format_column},issue_date FROM invoices')}
                 require(set((self.documents.root / 'Invoice PDFs').glob('*/*/*/Invoice-*.pdf')) <= known,
                         'This backup omits readable invoices. Reconcile the later documents before restoring.')
                 if known and not store.recent_invoices():

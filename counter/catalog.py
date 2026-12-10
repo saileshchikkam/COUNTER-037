@@ -123,7 +123,7 @@ def directory(store, kind):
     past_claims = Counter(tuple(alias) for row in rows if not row.get('archived') for alias in row.get('past_identities', []))
     histories = {}
     for invoice in store.db.execute("""
-        SELECT i.id,i.number,i.issue_date,i.party,i.gross FROM invoices i
+        SELECT i.id,coalesce(i.display_number,i.number) AS number,i.issue_date,i.party,i.gross FROM invoices i
         WHERE NOT EXISTS (SELECT 1 FROM invoice_voids v WHERE v.invoice_id=i.id)
         ORDER BY i.issue_date DESC,i.finalized DESC
     """):

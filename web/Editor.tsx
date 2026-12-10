@@ -13,8 +13,8 @@ const partyFields: { key: keyof Party; name: string; max: number; type?: 'textar
   { key: 'address', name: 'Address', max: 240, type: 'textarea' },
 ];
 
-export function Editor({ record, proposedNumber, supplierState, states, result, busy, error, addressWarning, update, actions }: {
-  record: Invoice; proposedNumber?: string; supplierState: string; states: SelectOption[]; result?: Result; busy: boolean; error?: string;
+export function Editor({ record, proposedNumber, openNumbering, supplierState, states, result, busy, error, addressWarning, update, actions }: {
+  record: Invoice; proposedNumber?: string; openNumbering: () => void; supplierState: string; states: SelectOption[]; result?: Result; busy: boolean; error?: string;
   addressWarning?: string | null;
   update: (patch: Partial<Draft>) => void;
   actions: { findCustomer: () => void; saveCustomer: () => void; findProduct: () => void; saveProduct: () => void;
@@ -68,9 +68,8 @@ export function Editor({ record, proposedNumber, supplierState, states, result, 
         <h2 id="invoice-details">Invoice Details</h2>
         <div className="invoice-fields">
           <div className="number-proposal">
-            <Field label={issued ? 'Invoice number' : 'Proposed invoice number'} readOnly
-              value={issued ? record.number : proposedNumber ?? 'Checking sequence'} />
-            {!issued && <small>Assigned when finalized.</small>}
+            <Field label="Invoice number" readOnly value={issued ? record.number : proposedNumber ?? 'Checking sequence'} />
+            {!issued && <IconButton icon="edit" label="Open invoice numbering settings" disabled={busy} onClick={openNumbering} />}
           </div>
           <Field id="invoice-date" label="Dated" type="date" value={record.date} readOnly={issued || busy}
             onValue={date => { if (date) update({ date }); }} />
@@ -79,6 +78,7 @@ export function Editor({ record, proposedNumber, supplierState, states, result, 
           <Select id="reverse" label="Reverse charge" value={record.reverse ? 'yes' : 'no'} disabled={issued || busy}
             options={[[ 'no', 'No' ], [ 'yes', 'Yes' ]]} onValue={reverse => update({ reverse: reverse === 'yes' })} />
         </div>
+        {!issued && <small className="number-hint">Invoice number is assigned on finalization.</small>}
         <fieldset className="rate-options tax-type-options" disabled={issued || busy}>
           <legend>Tax Type</legend>
           <div>{(['intrastate', 'interstate'] as const).map((kind: TaxType) => <label key={kind}

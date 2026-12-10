@@ -8,7 +8,7 @@ import type { SelectOption } from './material';
 import { Editor } from './Editor';
 import { bookRoute, InvoiceBook } from './InvoiceBook';
 import { Preview } from './Preview';
-import { CatalogPage, ReportsPage, SettingsPage, VaultPage } from './Pages';
+import { CatalogPage, ReportsPage, SettingsPage } from './Pages';
 import type { Numbering } from './Pages';
 import type { CatalogCustomer, CatalogProduct } from './Suggestion';
 import './theme.css';
@@ -19,8 +19,7 @@ type Modal =
   | { type: 'choices'; title: string; choices: Choice[]; search: string; empty: string }
   | { type: 'profile' }
   | { type: 'new' }
-  | { type: 'issue' }
-  | { type: 'shortcuts' };
+  | { type: 'issue' };
 
 const statusLabel = { new: 'New draft', unsaved: 'Unsaved changes', saving: 'Saving draft…', saved: 'Draft saved',
   failed: 'Draft save failed', issued: 'Test invoice finalized' };
@@ -96,16 +95,19 @@ function BillingBar({ record, result, status, busy, save, exportPdf, issue }: {
 }
 
 function Studio({ initial }: { initial: Initial }) {
-  const [path, setPath] = useState(() => window.location.pathname);
+  const readLocation = () => window.location.pathname === '/data-vault' ? '/settings#vault' : window.location.pathname + window.location.hash;
+  const [location, setLocation] = useState(readLocation);
+  const [path, section] = location.split('#');
   const route = bookRoute(path);
   const studioPage = path === '/';
   const navigate = (next: string) => {
-    if (next === window.location.pathname) return;
+    if (next === location) return;
     window.history.pushState(null, '', next);
-    setPath(next);
+    setLocation(next);
   };
   useEffect(() => {
-    const followHistory = () => setPath(window.location.pathname);
+    const followHistory = () => setLocation(readLocation());
+    if (window.location.pathname === '/data-vault') window.history.replaceState(null, '', '/settings#vault');
     window.addEventListener('popstate', followHistory);
     return () => window.removeEventListener('popstate', followHistory);
   }, []);
@@ -130,7 +132,6 @@ function Studio({ initial }: { initial: Initial }) {
   const previewed = useRef({ record: initial.record, profile: initial.profile, page: 0 });
   const [expanded, setExpanded] = useState(false);
   const [split, setSplit] = useState(53);
-  const tools = useRef<HTMLDetailsElement>(null);
   const workspace = useRef<HTMLDivElement>(null);
   const customerKey = useRef<string>();
   const productKey = useRef<string>();
@@ -389,8 +390,7 @@ function Studio({ initial }: { initial: Initial }) {
   }, [notice]);
 
   const nav: [string, string][] = [['/', 'Billing Studio'], ['/invoice-book', 'Invoice Book'],
-    ['/products', 'Products'], ['/customers', 'Customers'], ['/reports', 'Reports']];
-  const toolPages: [string, string][] = [['/data-vault', 'Data Vault'], ['/settings', 'Settings']];
+    ['/products', 'Products'], ['/customers', 'Customers'], ['/reports', 'Reports'], ['/settings', 'Settings']];
   const adjustSplit = (value: number) => setSplit(Math.max(42, Math.min(70, value)));
 
   return <div className={'studio' + (expanded ? ' preview-expanded' : '') + (route ? ' book-page' : '')}>
@@ -399,31 +399,16 @@ function Studio({ initial }: { initial: Initial }) {
     </a>
     <header className="app-header chrome">
       <div className="brand">
+        <span className="ganesha-mark" aria-hidden="true" />
         <div className="brand-text"><strong>{profile.name || 'Business setup required'}</strong></div>
       </div>
       <nav aria-label="Billing navigation" className="main-nav">
         {nav.map(([target, label]) => (target === path || (target === '/invoice-book' && route))
           ? <span key={target} aria-current="page" className="active-nav">{label}</span>
           : <Button key={target} disabled={busy} onClick={() => openPage(target)}>{label}</Button>)}
-        <details ref={tools} className="app-tools" onBlur={event => {
-          if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
-        }} onKeyDown={event => {
-          if (event.key === 'Escape' && event.currentTarget.open) {
-            event.currentTarget.open = false;
-            event.currentTarget.querySelector('summary')?.focus();
-            event.stopPropagation();
-          }
-        }}>
-          <summary>Tools</summary>
-          <div className="app-tools-list">
-            {toolPages.map(([target, title]) => target === path
-              ? <span key={target} className="active-nav" aria-current="page">{title}</span>
-              : <Button key={target} onClick={() => { if (tools.current) tools.current.open = false; openPage(target); }}>{title}</Button>)}
-            <Button onClick={() => { if (tools.current) tools.current.open = false; setModal({ type: 'shortcuts' }); }}>Keyboard shortcuts</Button>
-          </div>
-        </details>
       </nav>
       <div className="header-actions">
+        <span className="test-mark">Test mode</span>
         <IconButton label={theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
           icon={theme === 'light' ? 'moon' : 'sun'} onClick={toggleTheme} />
         <Button kind="tonal" icon="plus" onClick={() => { if (!studioPage) navigate('/'); startNew(); }}
@@ -433,12 +418,13 @@ function Studio({ initial }: { initial: Initial }) {
     {route ? <InvoiceBook route={route} navigate={navigate} openDraft={openBookDraft} deleteDraft={deleteBookDraft} />
       : path === '/products' || path === '/customers' ? <CatalogPage key={path} kind={path === '/products' ? 'products' : 'customers'} navigate={navigate} />
       : path === '/reports' ? <ReportsPage />
-      : path === '/data-vault' ? <VaultPage restore={restoreVault} />
       : path === '/settings' ? <SettingsPage profileName={profile.name} editProfile={() => setModal({ type: 'profile' })}
-          preferences={preferences} changePreferences={setPreferences} states={states} theme={theme} toggleTheme={toggleTheme} navigate={navigate} />
+          section={section} restore={restoreVault} preferences={preferences} changePreferences={setPreferences}
+          states={states} theme={theme} toggleTheme={toggleTheme} navigate={navigate} />
       : <>
     <main ref={workspace} className="workspace" style={{ '--editor-width': split + '%' } as CSSProperties}>
       <Editor record={record} proposedNumber={proposal?.date === record.date ? proposal.number : undefined}
+        openNumbering={() => openPage('/settings#numbering')}
         supplierState={profile.state} states={supplyStates} result={issued ? record.result : page?.result} busy={busy} error={entryError}
         addressWarning={page?.address_warning} update={update}
         actions={{ findCustomer, saveCustomer, findProduct, saveProduct, chooseCustomer, chooseProduct, add, edit, remove, move, duplicate, increment, clear }} />
@@ -476,25 +462,31 @@ function Studio({ initial }: { initial: Initial }) {
       <Button onClick={close} disabled={busy}>Cancel</Button>
       <Button kind="filled" onClick={finalize} disabled={busy}>{preferences.auto_pdf ? 'Finalize and export' : 'Finalize invoice'}</Button>
     </>}><p>{preferences.auto_pdf ? 'Assign a TST invoice number and download a printable PDF.' : 'Assign a TST invoice number and archive the PDF.'}</p></Dialog>}
-    {modal?.type === 'shortcuts' && <Dialog title="Keyboard shortcuts" close={close}>
-      <dl className="shortcuts"><dt>Save draft</dt><dd>Ctrl + S</dd><dt>Add or update product</dt><dd>Ctrl + Enter</dd>
-        <dt>Finalize and print</dt><dd>Ctrl + P</dd><dt>Exit full-screen preview</dt><dd>Esc</dd></dl>
-    </Dialog>}
   </div>;
 }
 
 function App() {
   const [initial, setInitial] = useState<Initial>();
+  const [presented, setPresented] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const [error, setError] = useState('');
   const begin = useCallback(() => {
     setError('');
-    void api<Initial>('initialize').then(setInitial).catch(reason => setError(errorMessage(reason)));
+    void api<Initial>('initialize').then(data => {
+      document.documentElement.dataset.theme = data.theme;
+      setInitial(data);
+    }).catch(reason => setError(errorMessage(reason)));
   }, []);
   useEffect(begin, [begin]);
-  if (initial) return <Studio initial={initial} />;
-  return <main className="startup"><h1>Billing Studio</h1>
+  useEffect(() => {
+    if (presented) return;
+    const timer = window.setTimeout(() => setPresented(true), 3500);
+    return () => window.clearTimeout(timer);
+  }, [presented]);
+  if (initial && presented) return <Studio initial={initial} />;
+  return <main className="startup" aria-label="Starting Billing Studio"><span className="ganesha-mark" aria-hidden="true" />
+    <h1>{initial?.profile.name || 'COUNTER-037'}</h1><p>GST Billing Studio</p>
     {error ? <><p role="alert">{error}</p><Button kind="filled" onClick={begin}>Retry</Button></> :
-      <md-linear-progress indeterminate aria-label="Opening test workspace" />}
+      !initial && <md-linear-progress indeterminate aria-label="Opening test workspace" />}
   </main>;
 }
 

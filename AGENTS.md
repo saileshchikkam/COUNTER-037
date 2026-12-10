@@ -1,6 +1,6 @@
 # COUNTER-037 engineering guide
 
-Billing Studio is an offline-first GST billing application. V0.8A is a local milestone for invoice numbering and document storage.
+Billing Studio is an offline-first GST billing application. V0.8B refines local business settings, reporting and test numbering.
 
 ## Workspace and delivery
 
@@ -17,7 +17,7 @@ Billing Studio is an offline-first GST billing application. V0.8A is a local mil
 - Prices include GST. Keep List Price separate from Selling Price and require an explicit action to copy it. Use the versioned decimal engine, half-up rounding, integer paise and the existing 5%/18% GST rules. Preserve place-of-supply validation and financial-year numbering.
 - Keep issuance transactional and idempotent. Preserve issued invoice, business, buyer, item, tax, and template snapshots. Keep draft operations revision-checked and finalized test voids audited. Protect historical amounts and invoice numbers.
 - Browser writes must use the last acknowledged draft revision. Require the exact saved draft for issuance. Retain discard history so delayed saves cannot recreate deleted drafts.
-- Configure test invoice numbers for a financial year before its first issuance, with explicit confirmation and audit history. Draft proposals must never allocate numbers. Keep the TST guard active and preserve the current sequence and issued identifiers on restore.
+- Keep the TST guard active even when the visible identifier has no prefix. Require confirmation for new formats and a recorded reason for any forward adjustment to an issued series. Draft proposals must never allocate numbers. Preserve immutable identifiers, format and sequence position on restore.
 - Keep draft preview and PDF generation on the shared document model. View and export issued invoices from the checksum-verified archive. Recover missing originals from a matching verified copy when available. Regeneration requires the supported historical renderer. Preserve damaged bytes for investigation.
 - Keep the canonical PDF archive beside its private database. Publish readable copies from checksum-verified originals into the per-user local document directory. Exclude every generated document, database and backup from Git.
 - Invoice Book, Reports and XLSX must use saved snapshots. A rate filter selects whole invoices in the register and only the matching rate bucket on rate sheets. Exclude drafts and voids from issued sales.

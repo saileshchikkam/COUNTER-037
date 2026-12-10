@@ -32,6 +32,24 @@ md-dialog.dialog-customer { width: min(680px, calc(100vw - 30px)); max-width: mi
 .utility-details { display: grid; gap: 8px; overflow-wrap: anywhere; }
 .vault-panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 12px; }
 .utility-page .vault-panels > section { border: 1px solid var(--md-sys-color-outline-variant); padding: 12px; align-content: start; overflow-wrap: anywhere; }
+.vault-content { display: grid; gap: 14px; }
+.settings-layout { display: grid; grid-template-columns: minmax(155px, 200px) minmax(0, 1fr); gap: 18px; }
+.settings-sections { display: grid; align-self: start; border: 1px solid var(--md-sys-color-outline-variant); }
+.settings-sections a { color: inherit; padding: 10px 12px; text-decoration: none; }
+.settings-sections a + a { border-top: 1px solid var(--md-sys-color-outline-variant); }
+.settings-sections [aria-current] { background: var(--md-sys-color-surface-container-high); font-weight: 650; }
+.settings-panel { min-width: 0; }
+.number-options { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.quiet-text { color: var(--md-sys-color-on-surface-variant); font-size: 14px; }
+.report-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.report-controls > * { width: min(185px, 100%); }
+.report-overview { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; padding: 15px; border: 1px solid var(--md-sys-color-outline-variant); }
+.report-overview > div:first-child { grid-column: 1 / -1; padding-bottom: 9px; border-bottom: 1px solid var(--md-sys-color-outline-variant); }
+.report-overview dt, .report-classifications dt { color: var(--md-sys-color-on-surface-variant); font-size: 14px; }
+.report-overview dd, .report-classifications dd { font-weight: 650; overflow-wrap: anywhere; }
+.report-overview > div:first-child dd { font-size: clamp(28px, 5vw, 48px); line-height: 1.2; }
+.report-classifications { display: flex; gap: 14px 30px; flex-wrap: wrap; }
+@media (max-width: 660px) { .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; } }
 .utility-page th small { display: block; font-weight: 400; }
 .utility-page td:last-child { min-width: 180px; }
 .report-trends { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px; }
@@ -51,19 +69,6 @@ md-dialog.dialog-customer { width: min(680px, calc(100vw - 30px)); max-width: mi
 .suggestion-list small { display: block; }
 .app-header .brand-text strong { font-size: clamp(16px, 1.6vw, 22px); overflow: hidden; text-overflow: ellipsis; }
 .main-nav > md-text-button, .main-nav > .active-nav { flex-shrink: 0; }
-.app-tools { position: relative; flex-shrink: 0; }
-.app-tools summary { padding: 8px 10px; cursor: pointer; font-size: 14px; }
-.app-tools-list {
-  position: absolute;
-  z-index: 20;
-  min-width: 155px;
-  display: grid;
-  background: var(--md-sys-color-surface-container-lowest);
-  color: var(--md-sys-color-on-surface);
-  border: 1px solid var(--md-sys-color-outline-variant);
-}
-.app-tools-list > .active-nav { padding-block: 9px; }
-.app-tools-list md-text-button { --md-text-button-label-text-color: var(--md-sys-color-on-surface); }
 .book-records tbody tr:not(.book-day):hover { background: var(--md-sys-color-surface-container-low); }
 @media (max-width: 1120px) {
   .app-header { flex-wrap: wrap; gap: 3px 10px; padding-block: 4px; }

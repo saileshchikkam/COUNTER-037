@@ -19,7 +19,16 @@ md-dialog {
   --md-dialog-container-max-width: min(590px, calc(100vw - 40px));
   --md-dialog-container-color: var(--md-sys-color-surface-container-lowest);
 }
-.startup { display: grid; align-content: center; gap: 20px; width: min(440px, 90%); min-height: 100dvh; margin: auto; }
+.startup { display: grid; align-content: center; justify-items: center; gap: 12px; width: min(440px, 90%); min-height: 100dvh; margin: auto; text-align: center; }
+.ganesha-mark { display: block; width: 36px; aspect-ratio: 1; flex: none; background: currentColor; mask: url('./ganesha.svg') center / contain no-repeat; color: black; }
+[data-theme='dark'] .ganesha-mark { color: white; }
+.startup .ganesha-mark { width: 76px; animation: startup-enter .6s ease-out both; }
+.startup h1 { animation: startup-enter .65s .55s ease-out both; }
+.startup p:not([role='alert']) { animation: startup-enter .65s 1.35s ease-out both; }
+.startup md-linear-progress { width: min(160px, 70%); margin-top: 12px; animation: startup-enter .45s 2.15s ease-out both; }
+@keyframes startup-enter { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
+@media (prefers-reduced-motion: reduce) { .startup * { animation: none !important; } }
+.test-mark { padding-inline: 3px; font-size: 12px; white-space: nowrap; color: var(--md-sys-color-on-surface-variant); }
 .sr-only, .skip:not(:focus) {
   position: absolute;
   width: 1px;
@@ -106,8 +115,8 @@ md-dialog {
   gap: 6px 12px;
 }
 .editor-jumps { display: flex; flex-wrap: wrap; margin-inline-start: auto; }
-.number-proposal { display: grid; gap: 3px; min-width: 0; }
-.number-proposal small { color: var(--md-sys-color-on-surface-variant); }
+.number-proposal { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; min-width: 0; }
+.number-hint { display: block; margin-top: 4px; color: var(--md-sys-color-on-surface-variant); }
 .editor-content section { display: grid; gap: 8px; min-width: 0; }
 .editor-content section + section { padding-top: 10px; border-top: 1px solid var(--md-sys-color-outline-variant); }
 .section-actions, .entry-commit { gap: 4px; }

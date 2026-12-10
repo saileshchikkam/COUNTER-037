@@ -201,6 +201,70 @@ class WebTests(unittest.TestCase):
         self.assertEqual(unpadded['next'][0], 'TST/27/BK-350')
         self.assertEqual(self.call('api/numbering-preview', {**proposal, 'year': 2027, 'prefix': '../'})[0].status, 422)
 
+    def custom_numbering(self, year, initial, **options):
+        current = self.api('numbering', {'year': year})
+        return dict(year=year, initial=str(initial), style=True, style_revision=current['style_revision'],
+                    confirmed=True, pad=True, padding=3, prefix='', use_prefix=False, use_year=False,
+                    separator='-') | options
+
+    def test_numeric_formats_continue_and_roll_over_without_renumbering(self):
+        historic = self.api('finalize', {**self.draft(), 'date': '2026-04-01'})['record']
+        old = self.store.invoice(historic['id'])
+        old_pdf = self.store.archived_document(old).read_bytes()
+        self.api('numbering-save', self.custom_numbering(2026, 1))
+        for label in ('001', '002', '003'):
+            draft = {**self.draft(), 'date': '2026-12-10'}
+            issued = self.api('finalize', draft)['record']
+            self.assertEqual(issued['number'], label)
+        self.assertEqual(self.api('finalize', draft)['record']['number'], '003')
+        self.api('numbering-save', self.custom_numbering(2027, 234))
+        first = self.api('numbering', {'year': 2027})
+        self.assertEqual(first['next'][:3], ['234', '235', '236'])
+        self.api('numbering-save', self.custom_numbering(2027, 999))
+        for label in ('999', '1000'):
+            issued = self.api('finalize', {**self.draft(), 'date': '2027-04-01'})['record']
+            self.assertEqual(issued['number'], label)
+        self.assertEqual(self.store.invoice(old['id']), old)
+        self.assertEqual(self.store.archived_document(old).read_bytes(), old_pdf)
+        report = self.api('reports', {'period': 'range', 'date': '2027-04-01', 'to': '2027-04-01'})
+        self.assertEqual(report['totals']['count'], 2)
+        self.assertEqual([row['number'] for row in report['recent_invoices']], ['1000', '999'])
+        with ZipFile(BytesIO(self.api('book-xlsx', {'scope': 'invoice', 'id': issued['id']}))) as workbook:
+            self.assertIn(b'1000', workbook.read('xl/sharedStrings.xml'))
+        self.api('numbering-save', self.custom_numbering(2028, 1))
+        self.assertEqual(self.api('finalize', {**self.draft(), 'date': '2028-04-01'})['record']['number'], '001')
+
+    def test_style_prefix_year_and_documented_forward_reconciliation(self):
+        price = self.custom_numbering(2026, 10, prefix='BK', use_prefix=True, use_year=True, separator='/')
+        self.assertEqual(self.api('numbering-preview', price)['next'][0], 'BK/26-27/010')
+        self.api('numbering-save', price)
+        issued = self.api('finalize', {**self.draft(), 'date': '2026-12-10'})['record']
+        self.assertEqual(issued['number'], 'BK/26-27/010')
+        updates = {key: value for key, value in price.items() if key in ('prefix', 'use_prefix', 'use_year', 'separator')}
+        for invalid, next_number in (('backwards', 10), ('reason required', 15)):
+            with self.subTest(invalid=invalid):
+                attempt = self.custom_numbering(2026, next_number, **updates)
+                self.assertEqual(self.call('api/numbering-save', attempt)[0].status, 422)
+        latest = self.custom_numbering(2026, 15, reason='Paper bills 011 through 014 issued', **updates)
+        self.api('numbering-save', latest)
+        status = self.api('numbering', {'year': 2026})
+        self.assertEqual((status['last'], status['next'][0]), ('BK/26-27/010', 'BK/26-27/015'))
+        audit = self.store.db.execute("SELECT subject FROM audit WHERE event='numbering.reconciled'").fetchone()[0]
+        self.assertIn('Paper bills', audit)
+        checkpoint = self.store.backup(self.root.parent / 'numbering-backups')
+        later = self.custom_numbering(2026, 16, reason='Another paper bill', **updates)
+        self.api('numbering-save', later)
+        with self.assertRaisesRegex(BillingError, 'move a configured invoice sequence backwards'):
+            self.store.restore(checkpoint, self.billing.recovery)
+
+    def test_reconcile_legacy_series_preserves_last_digital_identifier(self):
+        last = self.api('finalize', {**self.draft(), 'date': '2026-12-10'})['record']['number']
+        change = self.custom_numbering(2026, 9, legacy_forward=True, reason='Issued paper bills 2 through 8')
+        self.assertEqual(self.api('numbering-preview', change)['next'][0], 'TST/26-27/00009')
+        state = self.api('numbering-save', change)
+        self.assertEqual(state['last'], last)
+        self.assertEqual(self.api('finalize', {**self.draft(), 'date': '2026-12-10'})['record']['number'], 'TST/26-27/00009')
+
     def test_readable_pdf_copy_retry_and_backup_reconstruction(self):
         self.api('numbering-save', dict(year=2026, initial=350, prefix='', padding=5, confirmed=True, revision=0))
         draft = {**self.draft(), 'date': '2026-12-10'}

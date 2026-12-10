@@ -74,6 +74,26 @@ class StorageTests(unittest.TestCase):
         self.assertEqual({int(n[-5:]) for n in issued}, set(range(350, 363)))
         self.assertEqual(len(self.store.recent_invoices()), 13)
 
+    def test_concurrent_custom_numbering_reuses_duplicate_and_advances_once(self):
+        with self.store.transaction():
+            self.store.numbering_style('26-27', 'DEMO', dict(initial='998', style_revision=0, confirmed=True,
+                                       prefix='', separator='', padding=3, pad=True, use_prefix=False, use_year=False), save=True)
+        first = draft()
+        requests = [first, first, first, draft(), draft()]
+
+        def issue(record):
+            other = Store(self.store.root)
+            try:
+                return other.finalize(record)['number']
+            finally:
+                other.close()
+
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            results = list(pool.map(issue, requests))
+        self.assertEqual(len(set(results[:3])), 1)
+        self.assertEqual(set(results), {'998', '999', '1000'})
+        self.assertEqual(self.store.numbering_style('26-27', 'DEMO')['next'][0], '1001')
+
     def test_rollback_after_sequence_allocation(self):
         doc = draft()
         self.store.save_draft(doc)

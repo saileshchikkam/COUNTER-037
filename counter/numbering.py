@@ -43,3 +43,39 @@ def validated_config(series, year, data):
     config = {'initial': initial, 'padding': padding, 'prefix': prefix.upper()}
     identifier(series, year, MAX_ORDINAL, config)
     return config
+
+
+def display_format(year, data):
+    padding = data.get('padding')
+    prefix = data.get('prefix', '')
+    separator = data.get('separator', '')
+    require(type(padding) is int and 1 <= padding <= 6, 'Choose a minimum of 1 to 6 digits.')
+    require(separator in ('', '-', '/'), 'Choose a hyphen, slash or no separator.')
+    require(all(type(data.get(key)) is bool for key in ('use_prefix', 'use_year', 'pad')),
+            'Choose the invoice format options.')
+    require(isinstance(prefix, str), 'Enter a valid business prefix.')
+    prefix = prefix.upper() if data['use_prefix'] else ''
+    require(not data['use_prefix'] or re.fullmatch(r'[A-Z][A-Z0-9-]{0,9}', prefix),
+            'Use a prefix starting with a letter, with up to ten letters, digits or hyphens.')
+    parts = [part for part in (prefix, year if data['use_year'] else '') if part]
+    head = separator.join(parts) + (separator if parts else '')
+    require(not head.startswith('TST/'), 'Choose a prefix outside the existing TST format.')
+    config = {key: data[key] for key in ('padding', 'use_prefix', 'use_year', 'pad')}
+    return head, {**config, 'prefix': prefix, 'separator': separator}
+
+
+def serial_number(head, config, ordinal):
+    number = head + str(ordinal).zfill(config['padding'] if config['pad'] else 1)
+    require(re.fullmatch(r'[A-Z0-9/-]{1,16}', number), 'This format exceeds the 16-character invoice-number limit.')
+    return number
+
+
+def starting_serial(value):
+    require(type(value) in (int, str) and re.fullmatch(r'[0-9]{1,16}', str(value)), 'Enter a positive invoice number.')
+    require(int(value) > 0, 'Enter a positive invoice number.')
+    return int(value)
+
+
+def overlapping_heads(first, second):
+    shorter, longer = sorted((first, second), key=len)
+    return longer.startswith(shorter) and (shorter == longer or longer[len(shorter):].isdigit())

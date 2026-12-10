@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, errorMessage, money } from './billing';
+import { api, downloadFile, errorMessage, money } from './billing';
 import type { Theme } from './billing';
 import { Button, Dialog, Field, Select } from './material';
 import type { SelectOption } from './material';
@@ -22,7 +22,8 @@ type VaultData = { database: string; healthy: boolean; primary: string; secondar
   archive_error: string; archive_pending: number };
 export type Preferences = { supply: string; auto_pdf: boolean; start_number: number };
 export type Numbering = { year: string; series: string; initial: number; prefix: string; padding: number;
-  revision: number; locked: boolean; last: string | null; next: string[] };
+  revision: number; locked: boolean; last: string | null; next: string[]; mode: 'legacy' | 'custom';
+  style_revision: number; use_prefix?: boolean; use_year?: boolean; pad?: boolean; separator?: string };
 
 export function useResource<T>(action: string, parameters = '{}', enabled = true) {
   const [revision, setRevision] = useState(0);
@@ -178,28 +179,52 @@ export function ReportsPage() {
     const local = new Date();
     return [local.getFullYear(), String(local.getMonth() + 1).padStart(2, '0'), String(local.getDate()).padStart(2, '0')].join('-');
   });
-  const { data, error } = useResource<Report>('reports', JSON.stringify({ date, period }));
+  const [to, setTo] = useState(date);
+  const valid = period !== 'range' || to >= date;
+  const { data, error } = useResource<Report>('reports', JSON.stringify({ date, period, to }), valid);
+  const action = useAction();
+  const trends = data && data.monthly.length > 1 ? data.monthly : data?.daily;
   return <main className="utility-page" id="page-content">
-    <h1>Business Reports</h1>
-    <div className="utility-fields">
-      <Select label="Period" value={period} onValue={setPeriod} options={[
-        ['daily','Daily'],['monthly','Monthly'],['calendar','Calendar year'],['financial','Financial year']]} />
-      <Field label="Date in period" type="date" value={date} onValue={value => { if (value) setDate(value); }} />
+    <div className="utility-heading"><h1>Business Reports</h1>
+      <Button kind="filled" disabled={!data || action.busy} onClick={() => void action.run(async () => {
+        if (!data) return;
+        await downloadFile('book-xlsx', { scope: 'range', year: Number(data.from.slice(0, 4)),
+          month: Number(data.from.slice(5, 7)), filters: { from: data.from, to: data.to } }, 'Sales report.xlsx');
+      })}>Export report</Button></div>
+    <div className="report-controls">
+      <Select label="Period" value={period} onValue={value => {
+        setPeriod(value);
+        if (value === 'daily' || value === 'monthly') {
+          const local = new Date();
+          setDate([local.getFullYear(), String(local.getMonth() + 1).padStart(2, '0'), String(local.getDate()).padStart(2, '0')].join('-'));
+        }
+      }} options={[
+        ['daily','Today'],['monthly','This month'],['calendar','Calendar year'],['financial','Financial year'],['range','Custom date range']]} />
+      {period !== 'daily' && period !== 'monthly' && <Field label={period === 'range' ? 'From' : 'Date in year'} type="date"
+        value={date} onValue={value => { if (value) setDate(value); }} />}
+      {period === 'range' && <Field label="To" type="date" value={to} onValue={value => { if (value) setTo(value); }} />}
     </div>
-    {!data ? <ResourceStatus error={error} /> : <>
+    {action.error && <p role="alert" className="field-error">{action.error}</p>}
+    {!valid ? <p role="alert">End date must be on or after the start date.</p> : !data ? <ResourceStatus error={error} /> : <>
       <p>{data.from} to {data.to}</p>
-      <dl className="utility-totals">{([['Total sales', money(data.totals.gross)], ['Issued invoices', data.totals.count],
-        ['Taxable value', money(data.totals.taxable)], ['Included GST', money(data.totals.tax)],
-        ['Retail sales', money(data.retail.gross)], ['Business sales', money(data.business.gross)],
-        ['UIN holder sales', money(data.uin.gross)]] as const).map(([label, value]) =>
+      <dl className="report-overview">{([['Total sales', money(data.totals.gross)], ['Issued invoices', data.totals.count],
+        ['Taxable value', money(data.totals.taxable)], ['Included GST', money(data.totals.tax)]] as const).map(([label, value]) =>
         <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+      <section><h2>Sales by customer type</h2><dl className="report-classifications">
+        <div><dt>Retail</dt><dd>{money(data.retail.gross)}</dd></div>
+        <div><dt>Registered business</dt><dd>{money(data.business.gross)}</dd></div>
+        {data.uin.count > 0 && <div><dt>UIN holders</dt><dd>{money(data.uin.gross)}</dd></div>}
+      </dl></section>
       <section><h2>GST by rate</h2><div className="table-scroll"><table><thead><tr>
-        {['Rate','Gross sales','Taxable value','CGST','SGST','IGST','Included GST'].map(label => <th key={label} scope="col">{label}</th>)}
+        {['Rate','Gross sales','Taxable value','Included GST'].map(label => <th key={label} scope="col">{label}</th>)}
       </tr></thead><tbody>{data.gst.map(row => <tr key={row.rate ?? 'total'}><th scope="row">{row.rate ? row.rate + '%' : 'Total'}</th>
-        {[row.gross,row.taxable,row.cgst,row.sgst,row.igst,row.tax].map((value,index) => <td key={index}>{money(value)}</td>)}</tr>)}</tbody>
-      </table></div></section>
-      <div className="report-trends">{([['Daily sales', data.daily], ['Monthly sales', data.monthly]] as const).map(([label, rows]) =>
-        <TrendSection key={label} label={label} rows={rows} />)}</div>
+        {[row.gross,row.taxable,row.tax].map((value,index) => <td key={index}>{money(value)}</td>)}</tr>)}</tbody>
+      </table></div><details><summary>Detailed tax breakdown</summary><div className="table-scroll"><table>
+        <thead><tr>{['Rate','CGST','SGST','IGST'].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
+        <tbody>{data.gst.map(row => <tr key={row.rate ?? 'total'}><th scope="row">{row.rate ? row.rate + '%' : 'Total'}</th>
+          {[row.cgst,row.sgst,row.igst].map((value,index) => <td key={index}>{money(value)}</td>)}</tr>)}</tbody>
+      </table></div></details></section>
+      {trends && trends.length > 1 && <TrendSection label={data.monthly.length > 1 ? 'Monthly sales trend' : 'Daily sales trend'} rows={trends} />}
       <section><h2>Frequently sold products</h2>{data.products.length
         ? <table><thead><tr><th scope="col">Product</th><th scope="col">Invoice lines</th></tr></thead>
           <tbody>{data.products.map(([name,count]) => <tr key={name}><td>{name}</td><td>{count}</td></tr>)}</tbody></table>
@@ -246,8 +271,8 @@ export function VaultPage({ restore }: { restore: (name: string) => Promise<void
     const timer = window.setTimeout(resource.refresh, 1200);
     return () => window.clearTimeout(timer);
   }, [data]);
-  return <main className="utility-page" id="page-content"><div className="utility-heading">
-    <h1>Data Vault</h1><div className="utility-actions">
+  return <div className="vault-content"><div className="utility-heading">
+    <h2>Data Vault</h2><div className="utility-actions">
       <Button kind="filled" disabled={operation.busy} onClick={() => execute(async () => {
         const result = await api<{name:string}>('vault-backup'); setStatus('Verified backup saved · ' + result.name);
       })}>Create backup</Button>
@@ -274,6 +299,7 @@ export function VaultPage({ restore }: { restore: (name: string) => Promise<void
           <p>{data.excel_count} saved reports · Latest copy {timestamp(data.last_excel)}</p>
           <Button kind="outlined" onClick={() => open('excel')}>Open Excel Reports</Button></section>
         <section><h2>Database Backups</h2><p>{data.primary}</p>
+          <p className="quiet-text">Live database · {data.database}</p>
           <p>Database integrity {data.healthy ? 'verified' : 'check failed'} · Last backup {backupTime(data.last_primary || data.last.name)}</p>
           <Button kind="outlined" onClick={() => open('primary')}>Open backup folder</Button></section>
         <section><h2>Secondary Backup</h2><p>{data.secondary_path || 'Choose a separate folder or removable device.'}</p>
@@ -303,21 +329,32 @@ export function VaultPage({ restore }: { restore: (name: string) => Promise<void
     </>}><p>Compare this snapshot with the latest invoices and numbering history, including other backups. Confirm only after checking for later invoices.</p>
       <p>The application verifies the backup and saves a recovery copy before restoring.</p><p>{backupTime(confirm)}</p>
       {operation.error && <p role="alert" className="field-error">{operation.error}</p>}</Dialog>}
-  </main>;
+  </div>;
 }
 
-export function SettingsPage({ profileName, editProfile, preferences, changePreferences, states, theme, toggleTheme, navigate }: {
+const settingsSections = [['profile', 'Business Profile'], ['numbering', 'Invoice Numbering'], ['printing', 'Invoice and Printing'],
+  ['vault', 'Data Vault'], ['appearance', 'Appearance'], ['shortcuts', 'Keyboard Shortcuts'], ['about', 'About COUNTER-037']];
+
+export function SettingsPage({ section, restore, profileName, editProfile, preferences, changePreferences, states, theme, toggleTheme, navigate }: {
+  section?: string; restore: (name: string) => Promise<void>;
   profileName: string; editProfile: () => void; preferences: Preferences; changePreferences: (values: Preferences) => void;
   states: SelectOption[]; theme: Theme; toggleTheme: () => void; navigate: (path: string) => void;
 }) {
   const [values, setValues] = useState(preferences);
   const [feedback, setFeedback] = useState('');
   const operation = useAction();
-  const { data } = useResource<VaultData>('vault');
+  const selected = settingsSections.some(([id]) => id === section) ? section : 'profile';
   return <main className="utility-page" id="page-content"><h1>Settings</h1>
-    <section><h2>Business profile</h2><p>{profileName || 'Business profile required'}</p>
-      <Button kind="outlined" onClick={editProfile}>Edit business, GSTIN, contact, bank details and terms</Button></section>
-    <section><h2>Invoice preferences</h2>
+    <div className="settings-layout">
+      <nav className="settings-sections" aria-label="Settings sections">{settingsSections.map(([id, label]) =>
+        <a key={id} href={'/settings#' + id} aria-current={id === selected ? 'location' : undefined}
+          onClick={event => { if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+            event.preventDefault(); navigate('/settings#' + id); } }}>
+          {label}</a>)}</nav>
+      <div className="settings-panel" key={selected}>
+    {selected === 'profile' && <section><h2>Business Profile</h2><p>{profileName || 'Business profile required'}</p>
+      <Button kind="outlined" onClick={editProfile}>Edit business, GSTIN, contact, bank details and terms</Button></section>}
+    {selected === 'printing' && <section><h2>Invoice and Printing</h2>
       <div className="utility-fields">
         <Select label="Default place of supply" value={values.supply} options={[[ '', 'Use supplier state' ], ...states]}
           onValue={supply => setValues({ ...values, supply })} />
@@ -330,12 +367,15 @@ export function SettingsPage({ profileName, editProfile, preferences, changePref
         })}>Save invoice preferences</Button>
       </div>
       {feedback && <p role="status">{feedback}</p>}{operation.error && <p role="alert" className="field-error">{operation.error}</p>}
-    </section>
-    <InvoiceNumbering />
-    <section><h2>Appearance</h2><Button kind="outlined" onClick={toggleTheme}>Switch to {theme === 'light' ? 'dark' : 'light'} theme</Button></section>
-    <section><h2>Database and backups</h2>{data && <p>{data.database}</p>}
-      <Button kind="outlined" onClick={() => navigate('/data-vault')}>Manage paths and backups in Data Vault</Button></section>
-    <section><h2>About COUNTER-037</h2><p>V0.8A · Local testing · GST Invoice v1.2</p></section>
+    </section>}
+    {selected === 'numbering' && <InvoiceNumbering />}
+    {selected === 'vault' && <VaultPage restore={restore} />}
+    {selected === 'appearance' && <section><h2>Appearance</h2><Button kind="outlined" onClick={toggleTheme}>Switch to {theme === 'light' ? 'dark' : 'light'} theme</Button></section>}
+    {selected === 'shortcuts' && <section><h2>Keyboard Shortcuts</h2>
+      <dl className="shortcuts"><dt>Save draft</dt><dd>Ctrl + S</dd><dt>Add or update product</dt><dd>Ctrl + Enter</dd>
+        <dt>Finalize and print</dt><dd>Ctrl + P</dd><dt>Exit full-screen preview</dt><dd>Esc</dd></dl></section>}
+    {selected === 'about' && <section><h2>About COUNTER-037</h2><p>V0.8B · Local testing · GST Invoice v1.2</p></section>}
+      </div></div>
   </main>;
 }
 
@@ -347,45 +387,73 @@ function InvoiceNumbering() {
   const data = resource.data;
   return <section><h2>Invoice Numbering</h2>
     <Field label="Financial year starting in April" value={year} mode="numeric" max={4} onValue={setYear} />
-    {valid && (data ? <NumberingForm key={year + ':' + data.revision + ':' + data.locked} year={Number(year)} data={data} refresh={resource.refresh} />
+    {valid && (data ? <NumberingForm key={year + ':' + data.style_revision + ':' + data.locked} year={Number(year)} data={data} refresh={resource.refresh} />
       : <ResourceStatus error={resource.error} />)}
   </section>;
 }
 
 function NumberingForm({ year, data, refresh }: { year: number; data: Numbering; refresh: () => void }) {
-  const [initial, setInitial] = useState(String(data.initial));
-  const [prefix, setPrefix] = useState(data.prefix);
-  const [padding, setPadding] = useState(String(data.padding));
-  const [confirmation, setConfirmation] = useState<Numbering>();
+  const existing = data.mode === 'custom';
+  const [initial, setInitial] = useState(existing ? String(data.initial) : '1');
+  const [prefix, setPrefix] = useState(existing ? data.prefix : '');
+  const [padding, setPadding] = useState(existing ? String(data.padding) : '3');
+  const [usePrefix, setUsePrefix] = useState(existing && data.use_prefix === true);
+  const [useYear, setUseYear] = useState(existing && data.use_year === true);
+  const [pad, setPad] = useState(!existing || data.pad === true);
+  const [separator, setSeparator] = useState(data.separator ?? '-');
+  const [legacyForward, setLegacyForward] = useState(false);
+  const [reason, setReason] = useState('');
+  const [confirmation, setConfirmation] = useState<{ proposed: Numbering; values: object }>();
   const action = useAction();
-  const values = { year, initial: Number(initial), prefix, padding: Number(padding), revision: data.revision };
-  const dirty = initial !== String(data.initial) || prefix !== data.prefix || padding !== String(data.padding);
+  const values = { year, initial, prefix, padding: Number(padding), use_prefix: usePrefix, use_year: useYear,
+    pad, separator, reason, style: true, style_revision: data.style_revision, legacy_forward: legacyForward };
+  const valid = /^[0-9]{1,16}$/.test(initial) && BigInt(initial) > 0n;
+  const parts = [usePrefix ? prefix.toUpperCase() : '', useYear ? data.year : ''].filter(Boolean);
+  const head = parts.length ? parts.join(separator) + separator : '';
+  const example = valid && !legacyForward
+    ? Array.from({ length: 5 }, (_, index) => head + (BigInt(initial) + BigInt(index)).toString().padStart(pad ? Number(padding) : 1, '0'))
+      .filter(value => /^[A-Z0-9/-]{1,16}$/.test(value)) : [];
   return <>
     <dl className="utility-totals">
-      <div><dt>Series</dt><dd>{data.series}</dd></div><div><dt>Last issued</dt><dd>{data.last ?? 'None'}</dd></div>
+      <div><dt>Active test series</dt><dd>{data.series}</dd></div><div><dt>Last issued in series</dt><dd>{data.last ?? 'None'}</dd></div>
       <div><dt>Upcoming number</dt><dd>{data.next[0] ?? 'Series is full'}</dd></div>
     </dl>
-    {data.next.length > 0 && <p>Next {data.next.length} · {data.next.join(' · ')}</p>}
-    {data.locked ? <p>Numbering is locked for this financial year because an invoice has been issued.</p> : <>
-      <div className="utility-fields">
-        <Field label="Starting number" value={initial} onValue={setInitial} mode="numeric" max={5} />
-        <Field label="Prefix (optional)" value={prefix} onValue={setPrefix} max={3} />
-        <Select label="Minimum serial digits" value={padding} onValue={setPadding}
-          options={[[ '0', 'No leading zeros' ], ...[1, 2, 3, 4, 5].map(n => [String(n), String(n)] as SelectOption)]} />
-        <Button kind="filled" disabled={action.busy || !dirty} onClick={() => void action.run(async () => {
-          setConfirmation(await api<Numbering>('numbering-preview', values));
-        })}>Review numbering</Button>
-      </div><p>For a paper book ending at 349, enter 350. The local preview issues TST invoices only.</p>
-    </>}
+    {data.next.length > 0 && <p className="number-options">Scheduled next · {data.next.join(' · ')}</p>}
+    <p>{data.locked ? 'An issued series keeps its format. Choose an unused format or account for intervening paper bills to move the next number forward.' :
+      'Enter 234 to continue after paper bill 233. Financial-year tracking stays enabled for every format.'}</p>
+    {data.mode === 'legacy' && data.locked && <Select label="Change to make" value={legacyForward ? 'forward' : 'format'}
+      onValue={value => { setLegacyForward(value === 'forward'); setInitial(value === 'forward' ? '' : '1'); }}
+      options={[[ 'format', 'Set up an unused series' ], [ 'forward', 'Reconcile the active series' ]]} />}
+    <div className="utility-fields">
+      <Field label={data.locked ? 'Next eligible number' : 'Starting number'} value={initial} onValue={setInitial} mode="numeric" max={16} />
+      {!legacyForward && <>
+        <Select label="Leading zeros" value={pad ? 'yes' : 'no'} onValue={value => setPad(value === 'yes')}
+          options={[[ 'yes', 'Pad to minimum width' ], [ 'no', 'No leading zeros' ]]} />
+        <Select label="Minimum digit count" value={padding} onValue={setPadding} disabled={!pad}
+          options={[1, 2, 3, 4, 5, 6].map(n => [String(n), String(n)] as SelectOption)} />
+        <Select label="Business prefix" value={usePrefix ? 'yes' : 'no'} onValue={value => setUsePrefix(value === 'yes')}
+          options={[[ 'no', 'Hide' ], [ 'yes', 'Show' ]]} />
+        {usePrefix && <Field label="Custom prefix" value={prefix} onValue={setPrefix} max={10} />}
+        <Select label="Financial year text" value={useYear ? 'yes' : 'no'} onValue={value => setUseYear(value === 'yes')}
+          options={[[ 'no', 'Hide' ], [ 'yes', 'Show' ]]} />
+        {(useYear || usePrefix) && <Select label="Separator" value={separator} onValue={setSeparator}
+          options={[[ '', 'None' ], [ '-', 'Hyphen' ], [ '/', 'Slash' ]]} />}
+      </>}
+    </div>
+    {data.locked && <Field label="Paper bill reconciliation reason" type="textarea" value={reason} onValue={setReason} max={500} />}
+    {!legacyForward && <p className="number-options" aria-live="polite">Preview · {example.join(' · ') || 'Enter a valid number and format'}</p>}
+    <Button kind="filled" disabled={action.busy || !valid || !legacyForward && !example.length} onClick={() => void action.run(async () => {
+      setConfirmation({ proposed: await api<Numbering>('numbering-preview', values), values });
+    })}>Review numbering</Button>
     {action.error && <p role="alert" className="field-error">{action.error}</p>}
     {confirmation && <Dialog title="Confirm invoice numbering" close={() => setConfirmation(undefined)} actions={<>
       <Button onClick={() => setConfirmation(undefined)} disabled={action.busy}>Cancel</Button>
       <Button kind="filled" disabled={action.busy} onClick={() => void action.run(async () => {
-        await api('numbering-save', { ...values, confirmed: true }); setConfirmation(undefined); refresh();
+        await api('numbering-save', { ...confirmation.values, confirmed: true }); setConfirmation(undefined); refresh();
       })}>Confirm numbering</Button>
-    </>}><p>Financial year {year}–{year + 1} · {confirmation.series}</p>
-      <p>Next {confirmation.next.length} · {confirmation.next.join(' · ')}</p>
-      <p>Saving assigns no invoice number. The sequence locks after the first invoice is issued.</p>
+    </>}><p>Financial year {year}–{year + 1} · {confirmation.proposed.series} test mode</p>
+      <p>Next {confirmation.proposed.next.length} · {confirmation.proposed.next.join(' · ')}</p>
+      <p>Numbers are assigned only when invoices are finalized.</p>
       {action.error && <p role="alert" className="field-error">{action.error}</p>}</Dialog>}
   </>;
 }

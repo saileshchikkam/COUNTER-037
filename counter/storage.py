@@ -13,10 +13,11 @@ from .domain import (RATES, TEMPLATE, VERSION, BillingError, blank_profile, clea
                      final_values, financial_year, item_data, new_draft, party_data,
                      profile_data, require, validate_party)
 from .catalog import remember
-from .numbering import MAX_ORDINAL, identifier, validated_config
+from .numbering import (MAX_ORDINAL, display_format, identifier, overlapping_heads, serial_number,
+                        starting_serial, validated_config)
 
 
-SCHEMA = 2
+SCHEMA = 3
 APP_VERSION = '0.1.0'
 MIGRATION = '''
 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -65,6 +66,16 @@ def migrate_book(db):
     db.executescript(f'BEGIN IMMEDIATE;\n{BOOK_MIGRATION}\nPRAGMA user_version=2;\nCOMMIT;')
 
 
+def migrate_display(db):
+    db.executescript('''BEGIN IMMEDIATE;
+    ALTER TABLE invoices ADD COLUMN display_number TEXT;
+    CREATE UNIQUE INDEX invoice_display_year ON invoices(year, coalesce(display_number, number));
+    CREATE TABLE invoice_styles (year TEXT NOT NULL, head TEXT NOT NULL, next_serial INTEGER NOT NULL,
+                                 snapshot TEXT NOT NULL, last TEXT, PRIMARY KEY(year, head));
+    PRAGMA user_version=3;
+    COMMIT;''')
+
+
 def now():
     return datetime.now(timezone.utc).isoformat(timespec='microseconds')
 
@@ -106,6 +117,8 @@ class Store:
             self.db.executescript(f'BEGIN IMMEDIATE;\n{MIGRATION}\n{triggers}\nPRAGMA user_version=1;\nCOMMIT;')
         if version < 2:
             migrate_book(self.db)
+        if version < 3:
+            migrate_display(self.db)
 
     @staticmethod
     def connect(path):
@@ -283,9 +296,9 @@ class Store:
         ordinal = row['ordinal'] if row else None
         last = identifier(series, year, ordinal, config) if row else None
         if row:
-            # A legacy five-character series could predate the current length limit.
-            stored = self.db.execute('SELECT number FROM invoices WHERE year=? AND number IN (?, ?)',
-                                     (year, last, f'{series}/{year}/{ordinal:05d}')).fetchone()
+            stored = self.db.execute('''SELECT number FROM invoices WHERE year=? AND number LIKE ?
+                                       AND display_number IS NULL ORDER BY rowid DESC LIMIT 1''',
+                                     (year, series + '/%')).fetchone()
             last = stored['number'] if stored else last
         if proposal is not None:
             require(row is None, 'Numbering is locked because this series has issued an invoice in this financial year.')
@@ -305,6 +318,66 @@ class Store:
             self.set_setting(f'numbering.{year}.{series}', {**config, 'revision': choice['revision'] + 1})
             self.audit('numbering.configured', encode({'year': year, 'series': series, **config}))
         return self.numbering(year, series)
+
+    def numbering_style(self, year, series, data=None, *, save=False):
+        key = f'invoice_style.{year}.{series}'
+        active = self.setting(key, {'head': None, 'revision': 0})
+        selected = active['head']
+        if data is None and selected is None:
+            return {**self.numbering(year, series), 'head': None, 'style_revision': active['revision'], 'mode': 'legacy'}
+        if data is None:
+            row = self.db.execute('SELECT * FROM invoice_styles WHERE year=? AND head=?', (year, selected)).fetchone()
+            head, config, upcoming = selected, json.loads(row['snapshot']), row['next_serial']
+        else:
+            require(type(data.get('style_revision')) is int and data['style_revision'] == active['revision'],
+                    'Numbering changed in another tab. Refresh Settings and try again.')
+            head, config = display_format(year, data)
+            upcoming = starting_serial(data.get('initial'))
+            row = self.db.execute('SELECT * FROM invoice_styles WHERE year=? AND head=?', (year, head)).fetchone()
+            for alternative in self.db.execute('SELECT head FROM invoice_styles WHERE year=? AND head<>?', (year, head)):
+                require(not overlapping_heads(head, alternative['head']), 'Choose a format that cannot overlap another series this year.')
+            if row and row['last'] is not None:
+                require(upcoming >= row['next_serial'], 'The next number cannot move backwards.')
+                require(config == json.loads(row['snapshot']), 'This series already has a format. Choose a distinct prefix for a new series.')
+                if upcoming > row['next_serial']:
+                    reason = clean(data.get('reason', ''), 500, 'reconciliation reason')
+                    require(reason, 'Explain which intervening paper bills were issued.')
+            label = serial_number(head, config, upcoming)
+            require(not self.db.execute('SELECT 1 FROM invoices WHERE year=? AND coalesce(display_number,number)=?',
+                                        (year, label)).fetchone(), 'That invoice identifier has already been used.')
+            if save:
+                require(data.get('confirmed') is True, 'Confirm the numbering change before saving.')
+                if row and row['last'] is not None and upcoming > row['next_serial']:
+                    self.audit('numbering.reconciled', encode(dict(year=year, head=head, first=row['next_serial'],
+                                                                   next=upcoming, reason=reason)))
+                self.db.execute('''INSERT INTO invoice_styles VALUES(?,?,?,?,NULL)
+                                   ON CONFLICT(year,head) DO UPDATE SET next_serial=excluded.next_serial,snapshot=excluded.snapshot''',
+                                (year, head, upcoming, encode(config)))
+                self.set_setting(key, {'head': head, 'revision': active['revision'] + 1})
+                self.audit('numbering.style-selected', encode(dict(year=year, head=head, initial=upcoming, format=config)))
+        limit = 10 ** (16 - len(head))
+        return {**config, 'initial': str(upcoming), 'year': year, 'series': series, 'head': head,
+                'mode': 'custom', 'style_revision': active['revision'], 'locked': bool(row and row['last']),
+                'last': row['last'] if row else None,
+                'next': [serial_number(head, config, number) for number in range(upcoming, min(upcoming + 5, limit))]}
+
+    def reconcile_legacy_numbering(self, year, series, data, *, save=False):
+        active = self.numbering_style(year, series)
+        require(active['mode'] == 'legacy' and active['locked'], 'Select the active issued legacy series.')
+        require(active['style_revision'] == data.get('style_revision'), 'Refresh Settings before changing numbering.')
+        row = self.db.execute('SELECT ordinal FROM invoice_sequences WHERE year=? AND series=?', (year, series)).fetchone()
+        upcoming = starting_serial(data.get('initial'))
+        reason = clean(data.get('reason', ''), 500, 'reconciliation reason')
+        require(row['ordinal'] + 1 < upcoming <= MAX_ORDINAL and reason,
+                'Enter a later number and explain which intervening paper bills were issued.')
+        if save:
+            require(data.get('confirmed') is True, 'Confirm the numbering change before saving.')
+            self.db.execute('UPDATE invoice_sequences SET ordinal=? WHERE year=? AND series=?', (upcoming-1, year, series))
+            self.set_setting(f'invoice_style.{year}.{series}', {'head': None, 'revision': active['style_revision'] + 1})
+            self.audit('numbering.reconciled', encode(dict(year=year, series=series, first=row['ordinal']+1, next=upcoming, reason=reason)))
+        config = self.numbering_config(year, series)
+        return {**active, 'next': [identifier(series, year, number, config)
+                                   for number in range(upcoming, min(upcoming + 5, MAX_ORDINAL + 1))]}
 
     def finalize(self, record, *, saved_revision=None):
         key = record['id']
@@ -326,22 +399,31 @@ class Store:
                     'Reopen the newer saved draft before issuing.')
             year = financial_year(draft['date'])
             series = profile['series']
-            config = self.numbering_config(year, series)
-            ordinal = self.db.execute('''INSERT INTO invoice_sequences VALUES(?,?,?)
+            selected = self.setting(f'invoice_style.{year}.{series}', {}).get('head')
+            label = None
+            if selected is not None:
+                style = self.db.execute('SELECT * FROM invoice_styles WHERE year=? AND head=?', (year, selected)).fetchone()
+                label = serial_number(selected, json.loads(style['snapshot']), style['next_serial'])
+                self.db.execute('UPDATE invoice_styles SET next_serial=next_serial+1,last=? WHERE year=? AND head=?',
+                                (label, year, selected))
+                number = f'{series}/{key}'
+            else:
+                config = self.numbering_config(year, series)
+                ordinal = self.db.execute('''INSERT INTO invoice_sequences VALUES(?,?,?)
                              ON CONFLICT(year,series) DO UPDATE SET ordinal=ordinal+1 RETURNING ordinal''',
                                       (year, series, config['initial'])).fetchone()[0]
-            require(ordinal <= MAX_ORDINAL, 'This invoice series is full for the financial year.')
-            number = identifier(series, year, ordinal, config)
+                require(ordinal <= MAX_ORDINAL, 'This invoice series is full for the financial year.')
+                number = identifier(series, year, ordinal, config)
             stamp = now()
             created = self.db.execute('SELECT at FROM audit WHERE event=\'draft.created\' AND subject=? ORDER BY id LIMIT 1',
                                       (key,)).fetchone()
             totals = result['totals']
             self.db.execute('''INSERT INTO invoices (id,number,year,issue_date,created,finalized,
-                            calculation_version,template_version,business,party,supply,gross,taxable,tax,cgst,sgst,igst)
-                            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                            calculation_version,template_version,business,party,supply,gross,taxable,tax,cgst,sgst,igst,display_number)
+                            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
                             (key, number, year, draft['date'], created[0] if created else stamp,
                              stamp, VERSION, TEMPLATE, encode(profile), encode(draft['party']), draft['supply'],
-                             *(totals[name] for name in ('gross', 'taxable', 'tax', 'cgst', 'sgst', 'igst'))))
+                             *(totals[name] for name in ('gross', 'taxable', 'tax', 'cgst', 'sgst', 'igst')), label))
             self.db.executemany('INSERT INTO invoice_items VALUES(?,?,?,?)',
                                 [(key, i, encode(item), result['lines'][i]) for i, item in enumerate(draft['items'])])
             self.db.executemany('INSERT INTO invoice_tax VALUES(?,?,?,?,?,?,?,?)',
@@ -368,7 +450,7 @@ class Store:
                          FROM invoice_tax WHERE invoice_id=? ORDER BY rate''', (key,))]
         document = dict(self.db.execute('SELECT status,location,checksum FROM documents WHERE invoice_id=?', (key,)).fetchone())
         correction = self.db.execute('SELECT original_id FROM invoice_corrections WHERE invoice_id=?', (key,)).fetchone()
-        return {'id': key, 'number': row['number'], 'year': row['year'], 'date': row['issue_date'], 'reverse': False,
+        return {'id': key, 'number': row['display_number'] or row['number'], 'year': row['year'], 'date': row['issue_date'], 'reverse': False,
                 'tax_type': 'interstate' if row['igst'] is not None else 'intrastate',
                 **({'correction_of': correction[0]} if correction else {}),
                 'party': json.loads(row['party']), 'profile': json.loads(row['business']), 'supply': row['supply'],
@@ -379,7 +461,7 @@ class Store:
 
     def recent_invoices(self):
         return [(row['id'], row['number'], row['issue_date'], json.loads(row['party'])['name']) for row in
-                self.db.execute('SELECT id,number,issue_date,party FROM invoices ORDER BY finalized DESC')]
+                self.db.execute('SELECT id,coalesce(display_number,number) AS number,issue_date,party FROM invoices ORDER BY finalized DESC')]
 
     def archived_document(self, invoice):
         previous = invoice['document']
@@ -488,7 +570,7 @@ class Store:
     def validate_backup(cls, directory):
         root = Path(directory).resolve()
         manifest = json.loads((root / 'manifest.json').read_text(encoding='utf-8'))
-        require(isinstance(manifest, dict) and manifest.get('schema') in (1, SCHEMA) and
+        require(isinstance(manifest, dict) and manifest.get('schema') in (1, 2, SCHEMA) and
                 isinstance(manifest.get('files'), dict), 'Unsupported backup schema.')
         files = manifest['files']
         require('counter.sqlite3' in files, 'The backup database is missing.')
@@ -511,12 +593,19 @@ class Store:
         with closing(sqlite3.connect(uri, uri=True)) as copy:
             for table in ('invoices', 'invoice_items', 'invoice_tax', 'invoice_voids', 'invoice_corrections'):
                 current = {tuple(row) for row in self.db.execute(f'SELECT * FROM {table}')}
+                select = '*, NULL' if manifest['schema'] < 3 and table == 'invoices' else '*'
                 restored = (set() if manifest['schema'] == 1 and table in ('invoice_voids', 'invoice_corrections')
-                            else set(copy.execute(f'SELECT * FROM {table}')))
+                            else set(copy.execute(f'SELECT {select} FROM {table}')))
                 require(current <= restored, 'This backup would remove or change issued invoices. Open it in a separate data folder.')
             sequences = {(year, series): ordinal for year, series, ordinal in copy.execute('SELECT * FROM invoice_sequences')}
             require(all(sequences.get((year, series), 0) >= ordinal for year, series, ordinal in
                         self.db.execute('SELECT * FROM invoice_sequences')), 'This backup would move an invoice sequence backwards.')
+            styles = {(year, head): (serial, config) for year, head, serial, config in copy.execute(
+                'SELECT year,head,next_serial,snapshot FROM invoice_styles')} if manifest['schema'] >= 3 else {}
+            for year, head, serial, config in self.db.execute('SELECT year,head,next_serial,snapshot FROM invoice_styles'):
+                restored_serial, restored_config = styles.get((year, head), (0, None))
+                require(restored_serial >= serial and restored_config == config,
+                        'This backup would move a configured invoice sequence backwards or change its format.')
             archived = {row[0] for row in copy.execute('SELECT location FROM documents WHERE location IS NOT NULL')}
             surviving = {path.relative_to(self.root).as_posix() for path in (self.root / 'invoices').glob('*/*/*.pdf')}
             require(surviving <= archived, 'This backup omits original PDFs. Reconcile the later documents before restoring.')
@@ -540,10 +629,12 @@ class Store:
                 finally:
                     temporary.unlink(missing_ok=True)
             with closing(sqlite3.connect(uri, uri=True)) as copy:
-                if manifest['schema'] == 1:
+                if manifest['schema'] < SCHEMA:
                     with closing(sqlite3.connect(':memory:')) as migrated:
                         copy.backup(migrated)
-                        migrate_book(migrated)
+                        if manifest['schema'] == 1:
+                            migrate_book(migrated)
+                        migrate_display(migrated)
                         migrated.backup(self.db)
                 else:
                     copy.backup(self.db)

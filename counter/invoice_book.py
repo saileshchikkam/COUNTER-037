@@ -60,8 +60,8 @@ def invoice_rows(store, first, last):
     for row in counts:
         taxes[row['invoice_id']][row['rate']]['lines'] = row['lines']
     rows = store.db.execute("""
-        SELECT i.id,i.number,i.issue_date,i.party,i.gross,i.taxable,i.tax,i.igst,
-               v.reason,v.at,original.number AS original_number
+        SELECT i.id,coalesce(i.display_number,i.number) AS number,i.issue_date,i.party,i.gross,i.taxable,i.tax,i.igst,
+               v.reason,v.at,coalesce(original.display_number,original.number) AS original_number
         FROM invoices i LEFT JOIN invoice_voids v ON v.invoice_id=i.id
         LEFT JOIN invoice_corrections c ON c.invoice_id=i.id
         LEFT JOIN invoices original ON original.id=c.original_id

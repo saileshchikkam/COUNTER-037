@@ -22,7 +22,7 @@ def reports(store, data):
     chosen = date.fromisoformat(data['date'])
     require(2000 <= chosen.year <= 2099, 'Select a date from 2000 to 2099.')
     period = data['period']
-    require(period in ('daily', 'monthly', 'calendar', 'financial'), 'Select a report period.')
+    require(period in ('daily', 'monthly', 'calendar', 'financial', 'range'), 'Select a report period.')
     first = last = chosen
     if period == 'monthly':
         first = chosen.replace(day=1)
@@ -32,6 +32,9 @@ def reports(store, data):
     elif period == 'financial':
         year = chosen.year - (chosen.month < 4)
         first, last = date(year, 4, 1), date(year + 1, 3, 31)
+    elif period == 'range':
+        last = date.fromisoformat(data['to'])
+        require(last.year <= 2099 and 0 <= (last - first).days < 366, 'Choose a date range of up to 366 days.')
     invoices = [row for row in invoice_rows(store, first.isoformat(), last.isoformat()) if row['status'] == 'issued']
     classifications = defaultdict(list)
     for row in invoices:
