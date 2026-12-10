@@ -9,6 +9,7 @@ import { Editor } from './Editor';
 import { bookRoute, InvoiceBook } from './InvoiceBook';
 import { Preview } from './Preview';
 import { CatalogPage, ReportsPage, SettingsPage, VaultPage } from './Pages';
+import type { Numbering } from './Pages';
 import type { CatalogCustomer, CatalogProduct } from './Suggestion';
 import './theme.css';
 import './studio.css';
@@ -134,6 +135,18 @@ function Studio({ initial }: { initial: Initial }) {
   const customerKey = useRef<string>();
   const productKey = useRef<string>();
   const issued = isIssued(record);
+  const [proposal, setProposal] = useState<{ date: string; number?: string }>();
+  useEffect(() => {
+    if (issued || !studioPage) return;
+    const controller = new AbortController();
+    const refresh = () => { void api<Numbering>('numbering', { date: record.date }, { signal: controller.signal })
+      .then(data => { if (!controller.signal.aborted) setProposal({ date: record.date, number: data.next[0] ?? 'Series is full' }); })
+      .catch(() => { if (!controller.signal.aborted) setProposal({ date: record.date, number: 'Sequence unavailable' }); }); };
+    refresh();
+    window.addEventListener('focus', refresh);
+    const timer = window.setInterval(refresh, 15000);
+    return () => { controller.abort(); window.clearInterval(timer); window.removeEventListener('focus', refresh); };
+  }, [record.date, record.id, issued, studioPage]);
   const states = Object.entries(initial.states).map(([key, name]): SelectOption => [key, key + ' · ' + name, name]);
   states.sort((a, b) => Number(a[0]) - Number(b[0]));
   const supplyStates = [...states].sort((a, b) => {
@@ -343,7 +356,7 @@ function Studio({ initial }: { initial: Initial }) {
   });
   const restoreVault = async (name: string) => {
     if (!await draft.save()) throw Error('Save the active draft before restoring.');
-    const restored = await api<Initial>('restore', { name });
+    const restored = await api<Initial>('restore', { name, confirmed_latest: true });
     setProfile(restored.profile);
     setTheme(restored.theme);
     setPreferences(restored.preferences);
@@ -425,7 +438,8 @@ function Studio({ initial }: { initial: Initial }) {
           preferences={preferences} changePreferences={setPreferences} states={states} theme={theme} toggleTheme={toggleTheme} navigate={navigate} />
       : <>
     <main ref={workspace} className="workspace" style={{ '--editor-width': split + '%' } as CSSProperties}>
-      <Editor record={record} supplierState={profile.state} states={supplyStates} result={issued ? record.result : page?.result} busy={busy} error={entryError}
+      <Editor record={record} proposedNumber={proposal?.date === record.date ? proposal.number : undefined}
+        supplierState={profile.state} states={supplyStates} result={issued ? record.result : page?.result} busy={busy} error={entryError}
         addressWarning={page?.address_warning} update={update}
         actions={{ findCustomer, saveCustomer, findProduct, saveProduct, chooseCustomer, chooseProduct, add, edit, remove, move, duplicate, increment, clear }} />
       <div className="splitter" role="separator" aria-label="Resize invoice editor" aria-controls="billing-editor"

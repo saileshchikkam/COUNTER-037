@@ -47,7 +47,9 @@ def reports(store, data):
     return {'from': first.isoformat(), 'to': last.isoformat(), 'totals': summary(invoices),
             'retail': summary(classifications['b2c']), 'business': summary(classifications['b2b']),
             'uin': summary(classifications['uin']), 'gst': gst_breakdown(invoices),
-            'daily': periods(invoices, 10), 'monthly': periods(invoices, 7), 'products': products.most_common(12)}
+            'daily': periods(invoices, 10), 'monthly': periods(invoices, 7), 'products': products.most_common(12),
+            'recent_invoices': [{'number': row['number'], 'date': row['date'], 'gross': str(row['gross'])}
+                                for row in invoices[:10]]}
 
 
 def workbook(store, data):

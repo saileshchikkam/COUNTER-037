@@ -30,6 +30,8 @@ md-dialog.dialog-customer { width: min(680px, calc(100vw - 30px)); max-width: mi
 .utility-totals dt, .utility-details dt { color: var(--md-sys-color-on-surface-variant); font-size: 14px; }
 .utility-totals dd { font-size: 19px; font-weight: 650; overflow-wrap: anywhere; }
 .utility-details { display: grid; gap: 8px; overflow-wrap: anywhere; }
+.vault-panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 12px; }
+.utility-page .vault-panels > section { border: 1px solid var(--md-sys-color-outline-variant); padding: 12px; align-content: start; overflow-wrap: anywhere; }
 .utility-page th small { display: block; font-weight: 400; }
 .utility-page td:last-child { min-width: 180px; }
 .report-trends { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px; }

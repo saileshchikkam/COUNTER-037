@@ -13,8 +13,8 @@ const partyFields: { key: keyof Party; name: string; max: number; type?: 'textar
   { key: 'address', name: 'Address', max: 240, type: 'textarea' },
 ];
 
-export function Editor({ record, supplierState, states, result, busy, error, addressWarning, update, actions }: {
-  record: Invoice; supplierState: string; states: SelectOption[]; result?: Result; busy: boolean; error?: string;
+export function Editor({ record, proposedNumber, supplierState, states, result, busy, error, addressWarning, update, actions }: {
+  record: Invoice; proposedNumber?: string; supplierState: string; states: SelectOption[]; result?: Result; busy: boolean; error?: string;
   addressWarning?: string | null;
   update: (patch: Partial<Draft>) => void;
   actions: { findCustomer: () => void; saveCustomer: () => void; findProduct: () => void; saveProduct: () => void;
@@ -67,7 +67,11 @@ export function Editor({ record, supplierState, states, result, busy, error, add
       <section aria-labelledby="invoice-details">
         <h2 id="invoice-details">Invoice Details</h2>
         <div className="invoice-fields">
-          <Field label="Invoice number" readOnly value={issued ? record.number : 'On issuance'} />
+          <div className="number-proposal">
+            <Field label={issued ? 'Invoice number' : 'Proposed invoice number'} readOnly
+              value={issued ? record.number : proposedNumber ?? 'Checking sequence'} />
+            {!issued && <small>Assigned when finalized.</small>}
+          </div>
           <Field id="invoice-date" label="Dated" type="date" value={record.date} readOnly={issued || busy}
             onValue={date => { if (date) update({ date }); }} />
           <Select id="supply" label="Place of supply" value={record.supply} disabled={issued || busy}

@@ -56,6 +56,8 @@ class StorageTests(unittest.TestCase):
             other.close()
 
     def test_duplicate_and_concurrent_finalization(self):
+        self.store.configure_numbering('26-27', 'DEMO', dict(initial=350, prefix='AB', padding=5,
+                                                             revision=0, confirmed=True))
         doc = draft()
         entries = [doc] * 4 + [draft() for _ in range(12)]
 
@@ -69,7 +71,7 @@ class StorageTests(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=4) as pool:
             issued = list(pool.map(issue, entries))
         self.assertEqual(len(set(issued[:4])), 1)
-        self.assertEqual({int(n[-5:]) for n in issued}, set(range(1, 14)))
+        self.assertEqual({int(n[-5:]) for n in issued}, set(range(350, 363)))
         self.assertEqual(len(self.store.recent_invoices()), 13)
 
     def test_rollback_after_sequence_allocation(self):
@@ -82,6 +84,18 @@ class StorageTests(unittest.TestCase):
         self.assertIsNotNone(self.store.get_draft(doc['id']))
         self.store.db.execute('DROP TRIGGER broken')
         self.assertEqual(self.store.finalize(doc)['number'], 'DEMO/26-27/00001')
+
+    def test_archive_recovers_published_bytes_after_interruption(self):
+        from unittest.mock import patch
+        doc = self.store.finalize(draft())
+        with patch.object(self.store, 'mark_archived', side_effect=OSError('interrupted publication')):
+            with self.assertRaises(OSError):
+                self.store.archive(doc, lambda path: path.write_bytes(b'%PDF-' + b'x' * 150))
+        interrupted = self.store.invoice(doc['id'])
+        self.assertEqual(interrupted['document']['status'], 'failed')
+        path = self.store.archive(interrupted, lambda _: self.fail('The published original must be reused.'))
+        self.assertEqual(path.read_bytes(), b'%PDF-' + b'x' * 150)
+        self.assertEqual(self.store.invoice(doc['id'])['document']['checksum'], interrupted['document']['checksum'])
 
     def test_process_exit_after_sequence_allocation_preserves_other_draft(self):
         doc, other = draft(), draft()
@@ -155,6 +169,17 @@ store.finalize(store.get_draft(sys.argv[2]), saved_revision=1)
         with self.assertRaisesRegex(BillingError, 'issued invoices'):
             self.store.restore(backup, self.root / 'recovery')
         self.assertEqual(self.store.invoice(issued['id'])['number'], 'DEMO/26-27/00001')
+
+    def test_orphan_original_blocks_blank_store_issuance_and_older_restore(self):
+        snapshot = self.store.backup(self.root / 'backups')
+        orphan = self.store.root / 'invoices' / '26-27' / '2026-12' / 'DEMO_26-27_00002.pdf'
+        orphan.parent.mkdir(parents=True)
+        orphan.write_bytes(b'%PDF-synthetic original')
+        with self.assertRaisesRegex(BillingError, 'survive without invoice records'):
+            self.store.finalize(draft())
+        with self.assertRaisesRegex(BillingError, 'omits original PDFs'):
+            self.store.restore(snapshot, self.root / 'recovery')
+        self.assertEqual(orphan.read_bytes(), b'%PDF-synthetic original')
 
     def test_invalid_backup_manifest_is_reported(self):
         (self.root / 'manifest.json').write_text('[]', encoding='utf-8')

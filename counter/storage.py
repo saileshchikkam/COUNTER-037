@@ -13,6 +13,7 @@ from .domain import (RATES, TEMPLATE, VERSION, BillingError, blank_profile, clea
                      final_values, financial_year, item_data, new_draft, party_data,
                      profile_data, require, validate_party)
 from .catalog import remember
+from .numbering import MAX_ORDINAL, identifier, validated_config
 
 
 SCHEMA = 2
@@ -75,6 +76,14 @@ def encode(value):
 def file_hash(path):
     with path.open('rb') as stream:
         return file_digest(stream, 'sha256').hexdigest()
+
+
+def publish_new(temporary, target):
+    """Publish a complete file atomically without replacing an existing entry."""
+    if os.name == 'nt':
+        temporary.rename(target)
+    else:
+        os.link(temporary, target)
 
 
 class Store:
@@ -264,12 +273,48 @@ class Store:
         return [(row['id'], json.loads(row['snapshot'])) for row in
                 self.db.execute('SELECT id,snapshot FROM products ORDER BY description COLLATE NOCASE')]
 
+    def numbering_config(self, year, series):
+        initial = self.setting('test_sequence_start', 1) if series == 'TST' else 1
+        return self.setting(f'numbering.{year}.{series}', {'initial': initial, 'prefix': '', 'padding': 5, 'revision': 0})
+
+    def numbering(self, year, series, proposal=None):
+        config = self.numbering_config(year, series)
+        row = self.db.execute('SELECT ordinal FROM invoice_sequences WHERE year=? AND series=?', (year, series)).fetchone()
+        ordinal = row['ordinal'] if row else None
+        last = identifier(series, year, ordinal, config) if row else None
+        if row:
+            # A legacy five-character series could predate the current length limit.
+            stored = self.db.execute('SELECT number FROM invoices WHERE year=? AND number IN (?, ?)',
+                                     (year, last, f'{series}/{year}/{ordinal:05d}')).fetchone()
+            last = stored['number'] if stored else last
+        if proposal is not None:
+            require(row is None, 'Numbering is locked because this series has issued an invoice in this financial year.')
+            config = {**validated_config(series, year, proposal), 'revision': config['revision']}
+        upcoming = ordinal + 1 if row else config['initial']
+        return {**config, 'year': year, 'series': series, 'locked': row is not None, 'last': last,
+                'next': [identifier(series, year, number, config)
+                         for number in range(upcoming, min(upcoming + 5, MAX_ORDINAL + 1))]}
+
+    def configure_numbering(self, year, series, data):
+        require(data.get('confirmed') is True, 'Confirm the invoice numbering change before saving.')
+        with self.transaction():
+            choice = self.numbering(year, series, data)
+            require(type(data.get('revision')) is int and choice['revision'] == data['revision'],
+                    'Numbering changed in another tab. Reopen Settings before saving.')
+            config = {name: choice[name] for name in ('initial', 'prefix', 'padding')}
+            self.set_setting(f'numbering.{year}.{series}', {**config, 'revision': choice['revision'] + 1})
+            self.audit('numbering.configured', encode({'year': year, 'series': series, **config}))
+        return self.numbering(year, series)
+
     def finalize(self, record, *, saved_revision=None):
         key = record['id']
         with self.transaction():
             existing = self.invoice(key)
             if existing:
                 return existing
+            if not self.db.execute('SELECT 1 FROM invoices LIMIT 1').fetchone():
+                require(not any((self.root / 'invoices').glob('*/*/*.pdf')),
+                        'Original PDFs survive without invoice records. Restore and reconcile numbering before issuing.')
             draft, profile, result = final_values(record, self.profile())
             previous = self.db.execute('SELECT revision,snapshot FROM drafts WHERE id=?', (key,)).fetchone()
             self.check_draft_available(key)
@@ -281,12 +326,12 @@ class Store:
                     'Reopen the newer saved draft before issuing.')
             year = financial_year(draft['date'])
             series = profile['series']
-            first = self.setting('test_sequence_start', 1) if series == 'TST' else 1
+            config = self.numbering_config(year, series)
             ordinal = self.db.execute('''INSERT INTO invoice_sequences VALUES(?,?,?)
                              ON CONFLICT(year,series) DO UPDATE SET ordinal=ordinal+1 RETURNING ordinal''',
-                                      (year, series, first)).fetchone()[0]
-            require(ordinal <= 99999, 'This invoice series is full. Configure a new series.')
-            number = f'{series}/{year}/{ordinal:05d}'
+                                      (year, series, config['initial'])).fetchone()[0]
+            require(ordinal <= MAX_ORDINAL, 'This invoice series is full for the financial year.')
+            number = identifier(series, year, ordinal, config)
             stamp = now()
             created = self.db.execute('SELECT at FROM audit WHERE event=\'draft.created\' AND subject=? ORDER BY id LIMIT 1',
                                       (key,)).fetchone()
@@ -356,23 +401,47 @@ class Store:
         relative = Path(current['document']['location'] or
                         Path('invoices', invoice['year'], invoice['date'][:7], invoice['number'].replace('/', '_') + '.pdf'))
         target = self.safe_document(self.root, relative.as_posix())
-        temporary = target.with_name(f'.{key}.tmp')
+        temporary = target.with_name(f'.{uuid4().hex}.tmp')
         try:
+            if target.exists():
+                checksum = current['document']['checksum']
+                require(checksum and file_hash(target) == checksum,
+                        'An existing original PDF has no matching checksum. It was preserved.')
+                with self.transaction():
+                    self.mark_archived(key, relative, checksum)
+                return target
             target.parent.mkdir(parents=True, exist_ok=True)
             generate(temporary)
             require(temporary.is_file() and temporary.stat().st_size > 100, 'PDF generation produced an empty document.')
             checksum = file_hash(temporary)
-            os.replace(temporary, target)
+            # Commit the expected bytes before publishing the file so an interruption is recoverable.
             with self.transaction():
-                self.db.execute('UPDATE documents SET status=\'ready\',location=?,checksum=?,updated=? WHERE invoice_id=?',
+                if target.exists():
+                    existing = self.archived_document(self.invoice(key))
+                    require(existing, 'The original PDF is being archived. Retry shortly.')
+                    return existing
+                self.db.execute("UPDATE documents SET status='pending',location=?,checksum=?,updated=? WHERE invoice_id=?",
                                 (relative.as_posix(), checksum, now(), key))
-                self.audit('pdf.archived', key)
+            with self.transaction():
+                latest = self.invoice(key)['document']
+                require(latest['checksum'] == checksum, 'The original PDF is being archived. Retry shortly.')
+                try:
+                    publish_new(temporary, target)
+                except FileExistsError:
+                    require(file_hash(target) == checksum, 'An existing original PDF conflicts with the archived copy.')
+                self.mark_archived(key, relative, checksum)
             return target
         except (OSError, ValueError, RuntimeError):
-            temporary.unlink(missing_ok=True)
             if current['document']['status'] != 'ready':
-                self.db.execute('UPDATE documents SET status=\'failed\',updated=? WHERE invoice_id=?', (now(), key))
+                self.db.execute("UPDATE documents SET status='failed',updated=? WHERE invoice_id=? AND status<>'ready'", (now(), key))
             raise
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def mark_archived(self, key, relative, checksum):
+        self.db.execute("UPDATE documents SET status='ready',location=?,checksum=?,updated=? WHERE invoice_id=?",
+                        (relative.as_posix(), checksum, now(), key))
+        self.audit('pdf.archived', key)
 
     def backup(self, directory, *, missing_from=None):
         destination = Path(directory).resolve()
@@ -448,6 +517,9 @@ class Store:
             sequences = {(year, series): ordinal for year, series, ordinal in copy.execute('SELECT * FROM invoice_sequences')}
             require(all(sequences.get((year, series), 0) >= ordinal for year, series, ordinal in
                         self.db.execute('SELECT * FROM invoice_sequences')), 'This backup would move an invoice sequence backwards.')
+            archived = {row[0] for row in copy.execute('SELECT location FROM documents WHERE location IS NOT NULL')}
+            surviving = {path.relative_to(self.root).as_posix() for path in (self.root / 'invoices').glob('*/*/*.pdf')}
+            require(surviving <= archived, 'This backup omits original PDFs. Reconcile the later documents before restoring.')
         safety = self.backup(recovery_directory, missing_from=source)
         installed = []
         try:

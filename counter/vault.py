@@ -12,9 +12,10 @@ from .domain import BillingError, require
 
 
 class Vault:
-    def __init__(self, store, primary):
+    def __init__(self, store, primary, legacy=None):
         self.store = store
         self.primary = primary
+        self.legacy = legacy
         self.next_check = 0
 
     def secondary(self):
@@ -29,14 +30,20 @@ class Vault:
                     'Choose an existing local or removable-drive folder.')
             value = str(path.resolve())
             target = Path(value) / 'COUNTER-037-backups'
-            require(self.store.root not in (target, *target.parents) and self.primary not in (target, *target.parents),
+            protected = (self.store.root, self.primary, *((self.legacy,) if self.legacy else ()))
+            require(target.resolve() == target and all(root not in (target, *target.parents) and target not in root.parents
+                                                       for root in protected),
                     'Choose a secondary folder outside the database and primary backups.')
+        if self.store.setting('secondary_backup', '') != value:
+            self.store.set_setting('vault_secondary_verified', '')
         self.store.set_setting('secondary_backup', value)
         self.next_check = 0
         self.store.set_setting('daily_backup', '')
 
     def folders(self):
         folders = [(self.primary, 'Manual'), (self.primary / 'automatic', 'Automatic')]
+        if self.legacy and self.legacy.is_dir():
+            folders.extend(((self.legacy, 'Earlier manual'), (self.legacy / 'automatic', 'Earlier automatic')))
         if secondary := self.secondary():
             folders.extend(((secondary, 'Secondary manual'), (secondary / 'automatic', 'Secondary automatic')))
         return folders
@@ -50,6 +57,8 @@ class Vault:
         result = self.store.db.execute('PRAGMA quick_check').fetchone()[0]
         return {'database': str(self.store.path), 'healthy': result == 'ok', 'primary': str(self.primary),
                 'secondary': self.store.setting('secondary_backup', ''), 'history': self.history(),
+                'secondary_path': str(self.secondary() or ''), 'last_primary': self.store.setting('vault_primary', ''),
+                'last_secondary': self.store.setting('vault_secondary_verified', ''),
                 'last': self.store.setting('vault_last', {}), 'error': self.store.setting('vault_error', '')}
 
     def create(self, automatic=False):
@@ -62,7 +71,9 @@ class Vault:
             for destination in destinations:
                 if secondary and secondary in (destination, *destination.parents):
                     require(secondary.parent.is_dir(), 'Secondary backup folder is unavailable.')
+                require(destination.resolve() == destination, 'The backup folder is redirected or unavailable.')
                 saved.append(self.store.backup(destination))
+                self.store.set_setting('vault_primary' if len(saved) == 1 else 'vault_secondary_verified', saved[-1].name)
         except (BillingError, OSError, ValueError) as error:
             message = f'Backup incomplete. {"Primary copy was saved. " if saved else ""}{error}'
             self.store.set_setting('vault_error', message)

@@ -3,6 +3,7 @@ from http.client import HTTPResponse
 from io import BytesIO
 import json
 from pathlib import Path
+import os
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -167,12 +168,83 @@ class WebTests(unittest.TestCase):
         invoice = self.api('finalize', self.draft())['record']
         original = self.store.invoice(invoice['id'])
         self.store.archived_document(original).unlink()
+        self.billing.documents.pdf_path(original).unlink()
         with patch.object(self.store, 'invoice', return_value={**original, 'template_version': 'future-test'}):
             response, content = self.call('api/book-document', {'id': original['id'], 'page': 0, 'recover': True})
         self.assertEqual(response.status, 422)
         self.assertIn('historical template is unavailable', content['error'])
         self.assertEqual(self.store.invoice(original['id']), original)
         self.assertIsNone(self.store.archived_document(original))
+
+    def test_owner_sequence_preview_confirmation_and_financial_year_lock(self):
+        proposal = dict(year=2026, initial=350, prefix='BK', padding=5, revision=0)
+        proposed = self.api('numbering-preview', proposal)
+        self.assertEqual(proposed['next'], [f'TST/26/BK-{number:05d}' for number in range(350, 355)])
+        self.assertEqual(self.call('api/numbering-save', proposal)[0].status, 422)
+        self.api('numbering-save', {**proposal, 'confirmed': True})
+        self.assertEqual(self.call('api/numbering-save', {**proposal, 'confirmed': True})[0].status, 422)
+        discarded = self.api('new')
+        self.api('discard', {'id': discarded['id'], 'revision': discarded['revision']})
+        self.assertEqual(self.api('numbering', {'date': '2026-12-10'})['next'][0], proposed['next'][0])
+        invalid = {**self.draft(), 'date': '2026-12-10', 'reverse': True}
+        self.api('save', invalid)
+        self.assertEqual(self.call('api/finalize', {**invalid, 'saved_revision': 1})[0].status, 422)
+        first = self.api('finalize', {**self.draft(), 'date': '2026-12-10'})['record']
+        second = self.api('finalize', {**self.draft(), 'date': '2027-03-31'})['record']
+        self.assertEqual([first['number'], second['number']], proposed['next'][:2])
+        locked = self.api('numbering', {'year': 2026})
+        self.assertEqual(locked['last'], second['number'])
+        self.assertTrue(locked['locked'])
+        self.assertEqual(self.call('api/numbering-save', {**proposal, 'revision': 1, 'confirmed': True})[0].status, 422)
+        self.assertEqual(self.api('numbering', {'date': '2027-04-01'})['next'][0], 'TST/27-28/00001')
+        unpadded = self.api('numbering-preview', {**proposal, 'year': 2027, 'initial': 350, 'padding': 0})
+        self.assertEqual(unpadded['next'][0], 'TST/27/BK-350')
+        self.assertEqual(self.call('api/numbering-preview', {**proposal, 'year': 2027, 'prefix': '../'})[0].status, 422)
+
+    def test_readable_pdf_copy_retry_and_backup_reconstruction(self):
+        self.api('numbering-save', dict(year=2026, initial=350, prefix='', padding=5, confirmed=True, revision=0))
+        draft = {**self.draft(), 'date': '2026-12-10'}
+        with patch.object(self.billing.documents, 'pdf', side_effect=OSError('fixture write failure')):
+            result = self.api('finalize', draft)
+            self.assertIn('readable copy needs attention', result['warning'])
+            self.assertTrue(self.api('export', result['record']).startswith(b'%PDF-'))
+        invoice = self.store.invoice(draft['id'])
+        readable = self.billing.documents.pdf_path(invoice)
+        self.assertEqual(readable.parts[-4:], ('2026', '12 - December', '10', 'Invoice-TST_26-27_00350.pdf'))
+        self.assertFalse(readable.exists())
+        self.api('vault-archive-retry')
+        original = self.store.archived_document(invoice)
+        self.assertEqual(readable.read_bytes(), original.read_bytes())
+        snapshot = self.billing.backup_path(self.api('vault-backup')['name'])
+        with contextlib.closing(open_test_store(self.root.parent / 'restored', seed_private=False)) as restored:
+            recovered = Billing(restored)
+            restored.restore(snapshot, recovered.recovery)
+            recovered.retry_archives()
+            self.assertEqual(restored.numbering('26-27', 'TST')['next'][0], 'TST/26-27/00351')
+            self.assertEqual(recovered.documents.pdf_path(invoice).read_bytes(), original.read_bytes())
+        self.assertEqual(self.api('finalize', draft)['record']['number'], invoice['number'])
+
+    def test_excel_copy_and_folder_actions_use_fixed_local_paths(self):
+        invoice = self.api('finalize', {**self.draft(), 'date': '2026-12-10'})['record']
+        download = self.api('book-xlsx', {'scope': 'invoice', 'id': invoice['id'], 'save_copy': True})
+        folder = self.billing.documents.folder('Excel Reports')
+        report, = folder.glob('*.xlsx')
+        self.assertEqual(report.read_bytes(), download)
+        for scope, name, filters in (('month', 'Invoice-Book-2026-12.xlsx', {}),
+                                    ('daily', 'Daily-Sales-2026-12-10.xlsx', {'from': '2026-12-10', 'to': '2026-12-10'})):
+            data = self.api('book-xlsx', {'scope': scope, 'year': 2026, 'month': 12, 'filters': filters, 'save_copy': True})
+            self.assertEqual((folder / name).read_bytes(), data)
+        self.assertEqual(self.api('vault')['excel_count'], 3)
+        with patch.object(os, 'startfile', create=True) as launch:
+            for kind in ('pdf', 'excel', 'primary'):
+                self.api('vault-open', {'kind': kind, 'path': str(self.root)})
+                self.assertTrue(launch.call_args.args[0].is_relative_to(self.billing.documents.root))
+            self.api('vault-open', {'kind': 'period', 'period': '2026-12'})
+            self.assertEqual(launch.call_args.args[0].name, '12 - December')
+            launch.reset_mock()
+            for invalid in ({'kind': 'path', 'path': str(self.root)}, {'kind': 'period', 'period': '../../'}, {'kind': 'secondary'}):
+                self.assertEqual(self.call('api/vault-open', invalid)[0].status, 422)
+            launch.assert_not_called()
 
     def test_initial_preview_has_private_supplier_fields_separate_from_party(self):
         initial = self.api('initialize')
@@ -306,7 +378,9 @@ class WebTests(unittest.TestCase):
 
     def test_book_uses_invoice_dates_and_keeps_financial_year_numbering(self):
         december = self.api('finalize', {**self.draft(), 'date': '2025-12-02'})['record']
-        self.api('preferences-save', {'supply': '37', 'auto_pdf': False, 'start_number': 101})
+        self.api('preferences-save', {'supply': '37', 'auto_pdf': False})
+        self.api('numbering-save', {'year': 2026, 'initial': 101, 'prefix': '', 'padding': 5,
+                                    'revision': 0, 'confirmed': True})
         january = self.api('finalize', {**self.draft(), 'date': '2026-01-01'})['record']
         april = self.api('finalize', {**self.draft(), 'date': '2026-04-01'})['record']
         self.api('save', {**self.draft(), 'date': '2024-08-19'})

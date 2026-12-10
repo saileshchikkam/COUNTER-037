@@ -37,3 +37,7 @@ studio.lock
 *.bak
 *.sqlite-*
 *.db-journal
+Invoice PDFs/
+Excel Reports/
+Backup Archives/
+Recovery Copies/

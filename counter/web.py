@@ -2,14 +2,18 @@
 
 from argparse import ArgumentParser
 from base64 import b64encode
+from collections import deque
 from contextlib import closing
+from datetime import datetime, timezone
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from mimetypes import guess_type
 from pathlib import Path
+from time import monotonic
 import re
+import shutil
 import sqlite3
 import sys
 from uuid import uuid4
@@ -20,13 +24,15 @@ from PySide6.QtPdf import QPdfDocument
 
 from .document import HEIGHT, WIDTH, Document, export_pdf, render, write_pdf
 from .domain import STATES, TEMPLATE, BillingError, draft_data, final_values, item_data, new_draft, party_data, require
+from .documents import Documents
+from .numbering import configured_year, year_for_date
 from . import invoice_layout
 from .fonts import load_fonts
 from . import catalog
 from .invoice_book import month_records, months
 from .sales import reports, workbook, workbook_filename
 from .vault import Vault
-from .storage import Store
+from .storage import Store, file_hash
 
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -111,9 +117,20 @@ def open_test_store(root, *, seed_private=True):
 class Billing:
     def __init__(self, store):
         self.store = store
-        self.backups = store.root.parent / f'{store.root.name}-backups'
-        self.recovery = store.root.parent / f'{store.root.name}-recovery'
-        self.vault = Vault(store, self.backups)
+        folder = (APP_DATA / 'COUNTER-037 Data' if store.root in ((APP_DATA / 'browser-dev').resolve(),
+                  (PRIVATE / 'browser-dev').resolve()) else store.root.parent / f'{store.root.name} Documents')
+        self.documents = Documents(folder)
+        self.backups = folder / 'Backup Archives'
+        self.recovery = folder / 'Recovery Copies'
+        self.vault = Vault(store, self.backups, store.root.parent / f'{store.root.name}-backups')
+        self.archive_queue = deque()
+        self.next_archive_scan = 0
+        self.archive_errors = {}
+        self.folder_error = ''
+        try:
+            self.documents.ensure()
+        except (OSError, BillingError):
+            self.folder_error = 'The local document folders could not be created. Check access and retry.'
 
     def initialize(self):
         active = self.store.setting('active_draft')
@@ -143,13 +160,73 @@ class Billing:
         warning = None if document.issued or party_address_fits(document.data['party']['address']) else ADDRESS_WARNING
         return {**document_image(document, data['page']), 'result': wire_result(document.result), 'address_warning': warning}
 
-    def archive(self, invoice):
+    def archive(self, invoice, *, recover=True):
         existing = self.store.archived_document(invoice)
-        if existing:
-            return existing
-        require(invoice['template_version'] in (TEMPLATE, 'v1.2-provisional'),
-                'The original PDF is missing and its historical template is unavailable.')
-        return self.store.archive(invoice, lambda path: write_pdf(path, Document.from_data(invoice, testing=True)))
+        if not existing and invoice['document']['status'] == 'ready':
+            readable = self.documents.pdf_path(invoice)
+            if readable.is_file():
+                require(file_hash(readable) == invoice['document']['checksum'],
+                        'The readable PDF failed its checksum. Restore a verified backup.')
+                existing = self.store.archive(invoice, lambda path: shutil.copyfile(readable, path))
+        if not existing:
+            require(recover or invoice['document']['status'] != 'ready',
+                    'An original PDF is missing. Use a verified backup or recover it from Invoice Book.')
+            require(invoice['template_version'] in (TEMPLATE, 'v1.2-provisional'),
+                    'The original PDF is missing and its historical template is unavailable.')
+            existing = self.store.archive(invoice, lambda path: write_pdf(path, Document.from_data(invoice, testing=True)))
+        self.documents.pdf(self.store.invoice(invoice['id']), existing)
+        self.archive_errors.pop(invoice['id'], None)
+        return existing
+
+    def retry_archives(self):
+        if not self.archive_queue and monotonic() >= self.next_archive_scan:
+            self.archive_queue.extend(row[0] for row in self.store.db.execute('SELECT id FROM invoices ORDER BY finalized DESC'))
+            self.next_archive_scan = monotonic() + 300
+        if self.archive_queue:
+            key = self.archive_queue.popleft()
+            try:
+                self.archive(self.store.invoice(key), recover=False)
+            except (OSError, BillingError, RuntimeError, sqlite3.Error) as error:
+                self.archive_errors[key] = str(error) if isinstance(error, BillingError) else 'An invoice archive could not be saved. Check local storage.'
+
+    def vault_status(self):
+        status = self.vault.status()
+        pdf, excel = (self.documents.root / name for name in ('Invoice PDFs', 'Excel Reports'))
+        def counts(folder, pattern):
+            files = [path for path in folder.glob(pattern) if path.resolve() == path and path.is_file()]
+            timestamps = [path.stat().st_mtime for path in files]
+            return len(files), datetime.fromtimestamp(max(timestamps), timezone.utc).isoformat() if timestamps else ''
+        pdf_count, last_pdf = counts(pdf, '*/*/*/Invoice-*.pdf')
+        excel_count, last_excel = counts(excel, '*.xlsx')
+        return {**status, 'pdf_path': str(pdf), 'excel_path': str(excel),
+                'periods': [row[0] for row in self.store.db.execute('SELECT DISTINCT substr(issue_date,1,7) FROM invoices ORDER BY 1 DESC')],
+                'pdf_count': pdf_count, 'excel_count': excel_count,
+                'last_pdf': last_pdf, 'last_excel': last_excel,
+                'archive_error': next(iter(self.archive_errors.values()), self.folder_error),
+                'archive_pending': len(self.archive_queue)}
+
+    def open_folder(self, data):
+        kind = data.get('kind', 'primary')
+        if kind == 'period':
+            value = data.get('period', '')
+            require(isinstance(value, str) and re.fullmatch(r'\d{4}(?:-\d{2})?', value), 'Select an archive year or month.')
+            path = (self.documents.invoice_folder(value + '-01') if len(value) == 7
+                    else self.documents.folder('Invoice PDFs', value))
+            require(path.is_dir(), 'This invoice archive folder is unavailable.')
+        elif kind == 'secondary':
+            path = self.vault.secondary()
+            require(path and path.parent.is_dir(), 'Connect the secondary destination first.')
+            require(path.is_dir(), 'Create a verified secondary backup first.')
+        else:
+            folders = {'pdf': 'Invoice PDFs', 'excel': 'Excel Reports', 'primary': 'Backup Archives'}
+            require(kind in folders, 'Choose a folder from Data Vault.')
+            path = self.documents.folder(folders[kind], create=True)
+        require(path.resolve() == path and not str(path).startswith(('\\\\', '//')), 'The local folder is redirected or unavailable.')
+        require(hasattr(os, 'startfile'), 'Open Folder is available on Windows.')
+        try:
+            os.startfile(path)
+        except OSError as error:
+            raise BillingError('Windows could not open this folder. Check that the destination is connected.') from error
 
     def saved_page(self, data):
         invoice = self.store.invoice(data['id'])
@@ -175,19 +252,33 @@ class Billing:
         require(self.store.profile()['series'] == TEST_SERIES, 'The testing invoice series must be TST.')
         if not self.store.invoice(record['id']):
             require(party_address_fits(party_data(record['party'])['address']), ADDRESS_WARNING)
+            if not self.store.db.execute('SELECT 1 FROM invoices LIMIT 1').fetchone():
+                require(not any((self.documents.root / 'Invoice PDFs').glob('*/*/*/Invoice-*.pdf')),
+                        'Readable invoices survive without invoice records. Restore and reconcile numbering before issuing.')
         invoice = self.store.finalize(record, saved_revision=record.get('saved_revision'))
         try:
             self.archive(invoice)
-        except (OSError, BillingError, RuntimeError):
+        except (OSError, BillingError, RuntimeError, sqlite3.Error) as error:
+            warning = ('Test invoice issued. The original PDF is saved, but its readable copy needs attention.'
+                       if self.store.invoice(invoice['id'])['document']['status'] == 'ready'
+                       else 'Test invoice issued. Its PDF archive is pending.')
+            self.archive_errors[invoice['id']] = str(error) if isinstance(error, BillingError) else warning
             return {'record': wire_record(self.store.invoice(invoice['id'])),
-                    'warning': 'Test invoice finalized. Export PDF to retry the archive.'}
+                    'warning': warning + ' Use Retry invoice archives in Data Vault.'}
         return {'record': wire_record(self.store.invoice(invoice['id']))}
 
     def export(self, record):
         if record.get('number'):
             invoice = self.store.invoice(record['id'])
             require(invoice is not None, 'That issued invoice no longer exists.')
-            return self.archive(invoice).read_bytes(), f"COUNTER-037-TEST-{invoice['number'].replace('/', '_')}.pdf"
+            try:
+                original = self.archive(invoice)
+            except (OSError, BillingError) as error:
+                original = self.store.archived_document(self.store.invoice(invoice['id']))
+                if not original:
+                    raise
+                self.archive_errors[invoice['id']] = str(error) if isinstance(error, BillingError) else 'The readable PDF copy is unavailable.'
+            return original.read_bytes(), f"COUNTER-037-TEST-{invoice['number'].replace('/', '_')}.pdf"
         document = self.document(record)
         require(party_address_fits(document.data['party']['address']), ADDRESS_WARNING)
         filename = f"COUNTER-037-TEST-{document.data['id'][:8]}.pdf"
@@ -202,6 +293,8 @@ class Billing:
                 'Select a test backup from the list.')
         path = None
         for folder, _ in self.vault.folders():
+            if folder.resolve() != folder:
+                continue
             candidate = (folder / name).resolve()
             if candidate.parent == folder.resolve() and candidate.is_dir():
                 path = candidate
@@ -244,22 +337,37 @@ class Billing:
                 start = data.get('start_number', 1)
                 require(data['supply'] in ('', *STATES) and type(data['auto_pdf']) is bool and
                         type(start) is int and 1 <= start <= 99999, 'Choose a starting number from 1 to 99,999.')
+                require('start_number' not in data or start == self.preferences()['start_number'],
+                        'Use Invoice Numbering to change the starting number for a financial year.')
                 with store.transaction():
                     store.set_setting('default_supply', data['supply'])
                     store.set_setting('auto_pdf', data['auto_pdf'])
-                    store.set_setting('test_sequence_start', start)
                 return self.preferences()
+            case 'numbering' | 'numbering-preview' | 'numbering-save':
+                year = year_for_date(data['date']) if 'date' in data and action == 'numbering' else configured_year(data['year'])
+                if action == 'numbering-save':
+                    return store.configure_numbering(year, TEST_SERIES, data)
+                return store.numbering(year, TEST_SERIES, data if action == 'numbering-preview' else None)
             case 'vault':
-                return self.vault.status()
+                return self.vault_status()
             case 'vault-backup':
                 return {'name': self.vault.create().name}
             case 'vault-secondary':
                 self.vault.save_destination(data['folder'])
                 return {}
             case 'vault-open':
-                self.backups.mkdir(exist_ok=True, parents=True)
-                os.startfile(self.backups)
+                self.open_folder(data)
                 return {}
+            case 'vault-archive-retry':
+                try:
+                    self.documents.ensure()
+                    self.folder_error = ''
+                except (OSError, BillingError):
+                    self.folder_error = 'The local document folders could not be created. Check access and retry.'
+                self.archive_queue.clear()
+                self.next_archive_scan = 0
+                self.retry_archives()
+                return self.vault_status()
             case 'initialize':
                 return self.initialize()
             case 'new':
@@ -348,7 +456,20 @@ class Billing:
             case 'verify-backup':
                 return {'name': self.backup_path(data['name']).name}
             case 'restore':
-                store.restore(self.backup_path(data['name']), self.recovery)
+                source = self.backup_path(data['name'])
+                uri = (source / 'counter.sqlite3').as_uri() + '?mode=ro&immutable=1'
+                with closing(sqlite3.connect(uri, uri=True)) as copy:
+                    known = {self.documents.pdf_path(dict(number=number, date=issued))
+                             for number, issued in copy.execute('SELECT number,issue_date FROM invoices')}
+                require(set((self.documents.root / 'Invoice PDFs').glob('*/*/*/Invoice-*.pdf')) <= known,
+                        'This backup omits readable invoices. Reconcile the later documents before restoring.')
+                if known and not store.recent_invoices():
+                    require(data.get('confirmed_latest') is True,
+                            'Confirm that you checked later invoice records and the numbering history before restoring to a blank store.')
+                store.restore(source, self.documents.folder('Recovery Copies', create=True))
+                self.archive_queue.clear()
+                self.archive_errors.clear()
+                self.next_archive_scan = 0
                 return self.initialize()
             case _:
                 raise BillingError('Unknown Billing Studio operation.')
@@ -427,8 +548,10 @@ class Handler(BaseHTTPRequestHandler):
             elif action == 'book-xlsx':
                 store = self.server.billing.store
                 content = workbook(store, data)
-                self.reply(200, content, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-                           filename=workbook_filename(store, data))
+                filename = workbook_filename(store, data)
+                if data.get('save_copy') is True:
+                    self.server.billing.documents.excel(filename, content)
+                self.reply(200, content, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', filename=filename)
             else:
                 self.reply_json(200, self.server.billing.action(action, data))
         except BillingError as error:
@@ -448,6 +571,7 @@ class Handler(BaseHTTPRequestHandler):
 class LocalServer(HTTPServer):
     def service_actions(self):
         self.billing.vault.tick()
+        self.billing.retry_archives()
 
 
 def serve(port, root):

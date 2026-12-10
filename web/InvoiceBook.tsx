@@ -173,6 +173,8 @@ function DocumentDialog({ row, invoice, close }: { row: Row; invoice: Invoice; c
     <Button disabled={working} onClick={() => void run(() => downloadFile('book-xlsx', { scope: 'invoice', id: invoice.id }, 'Invoice.xlsx'))}>
       Export invoice XLSX
     </Button>
+    <Button disabled={working} onClick={() => void run(() => downloadFile('book-xlsx',
+      { scope: 'invoice', id: invoice.id, save_copy: true }, 'Invoice.xlsx'))}>Save XLSX copy</Button>
   </>}>
     {row.status === 'voided' && <p>Voided locally for testing. {row.void_reason}</p>}
     {row.original_number && <p>Linked correction for {row.original_number}</p>}
@@ -200,6 +202,7 @@ function MonthView({ year, month, navigate, openDraft, deleteDraft }: {
   const [reason, setReason] = useState('');
   const [view, setView] = useState<{ row: Row; invoice: Invoice }>();
   const [exportMode, setExportMode] = useState('month');
+  const [exportDestination, setExportDestination] = useState('download');
   const [exportOpen, setExportOpen] = useState(false);
   const [exportFrom, setExportFrom] = useState('');
   const [exportTo, setExportTo] = useState('');
@@ -343,12 +346,15 @@ function MonthView({ year, month, navigate, openDraft, deleteDraft }: {
         onClick={() => void run(async () => {
           const selection = exportMode === 'filtered' ? filters : exportMode === 'daily' || exportMode === 'range'
             ? { from: exportFrom, to: exportMode === 'daily' ? exportFrom : exportTo } : {};
-          await downloadFile('book-xlsx', { year, month, scope: exportMode, filters: selection }, 'Invoice Book.xlsx');
+          await downloadFile('book-xlsx', { year, month, scope: exportMode, filters: selection,
+            save_copy: exportDestination === 'both' }, 'Invoice Book.xlsx');
           setExportOpen(false);
         })}>Download XLSX</Button>
     </>}>
       <Select label="Excel export scope" value={exportMode} onValue={setExportMode}
         options={[[ 'month', 'Entire month' ], [ 'daily', 'One day' ], [ 'range', 'Date range' ], [ 'filtered', 'Filtered records' ]]} />
+      <Select label="Save to" value={exportDestination} onValue={setExportDestination}
+        options={[[ 'download', 'Browser downloads' ], [ 'both', 'Downloads and Excel Reports' ]]} />
       {(exportMode === 'daily' || exportMode === 'range') && <Field label={exportMode === 'daily' ? 'Sales date' : 'Export from'}
         type="date" value={exportFrom} onValue={setExportFrom} />}
       {exportMode === 'range' && <Field label="Export to" type="date" value={exportTo} onValue={setExportTo} />}
