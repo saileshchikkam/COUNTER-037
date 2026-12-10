@@ -1,6 +1,6 @@
 # COUNTER-037 engineering guide
 
-Billing Studio is an offline-first GST billing application. V0.7A is a local reliability milestone.
+Billing Studio is an offline-first GST billing application. V0.7B tracks local operational readiness and owner acceptance.
 
 ## Workspace and delivery
 
