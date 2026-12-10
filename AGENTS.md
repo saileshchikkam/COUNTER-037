@@ -1,6 +1,6 @@
 # COUNTER-037 engineering guide
 
-Billing Studio is an offline-first GST billing application. V0.6 is a local testing milestone.
+Billing Studio is an offline-first GST billing application. V0.7A is a local reliability milestone.
 
 ## Workspace and delivery
 
@@ -16,6 +16,7 @@ Billing Studio is an offline-first GST billing application. V0.6 is a local test
 - Preserve GST Invoice v1.2. Layout changes need owner review. Keep both bordered rate slots, leave unused slots blank, omit inapplicable amounts, and retain Total. MRP and landline are excluded.
 - Prices include GST. Keep List Price separate from Selling Price and require an explicit action to copy it. Use the versioned decimal engine, half-up rounding, integer paise and the existing 5%/18% GST rules. Preserve place-of-supply validation and financial-year numbering.
 - Keep issuance transactional and idempotent. Preserve issued invoice, business, buyer, item, tax, and template snapshots. Keep draft operations revision-checked and finalized test voids audited. Protect historical amounts and invoice numbers.
+- Browser writes must use the last acknowledged draft revision. Require the exact saved draft for issuance. Retain discard history so delayed saves cannot recreate deleted drafts.
 - Keep draft preview and PDF generation on the shared document model. View and export issued invoices from the checksum-verified archive. Recover a missing PDF only with its supported historical renderer. Preserve damaged bytes for investigation.
 - Invoice Book, Reports and XLSX must use saved snapshots. A rate filter selects whole invoices in the register and only the matching rate bucket on rate sheets. Exclude drafts and voids from issued sales.
 - Keep Data Vault on SQLite's backup API with checksum verification, recovery snapshots, and sequence protections. Test restoration and destructive operations only in disposable fixtures. Take a verified local backup before working on persistence or recovery.
@@ -23,5 +24,6 @@ Billing Studio is an offline-first GST billing application. V0.6 is a local test
 ## Verification and records
 
 - Use focused checks for routine changes and the full suite at a release checkpoint. Exercise real SQLite, PDF, or XLSX paths when changing those workflows.
+- Keep the pinned runtime outside the checkout. Follow the private build and recovery procedure in the engineering notes when rebuilding or moving a workspace.
 - Update [engineering notes](docs/engineering.md) when architecture, paths, or operating procedures change. Record milestone changes in [development history](docs/development-history.md). Keep release evidence and pending checks under [docs/audits](docs/audits).
 - Use PASS, FAIL, BLOCKED and NOT RUN precisely. Keep backend, browser, document-reader and native desktop checks distinct. Never treat synthetic evidence as production approval.

@@ -37,7 +37,10 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Billing Studio build failed.' }
 
     New-Item -ItemType Directory -Path (Join-Path $workspace 'private') -Force | Out-Null
-    $python = (Get-Command python.exe -CommandType Application).Source
+    $python = Join-Path $env:LOCALAPPDATA 'COUNTER-037/runtime-v07a/Scripts/python.exe'
+    if (!(Test-Path -LiteralPath $python -PathType Leaf)) {
+        $python = (Get-Command python.exe -CommandType Application).Source
+    }
     $launchOptions = @{
         FilePath = $python
         ArgumentList = $arguments

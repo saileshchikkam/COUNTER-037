@@ -83,6 +83,25 @@ class StorageTests(unittest.TestCase):
         self.store.db.execute('DROP TRIGGER broken')
         self.assertEqual(self.store.finalize(doc)['number'], 'DEMO/26-27/00001')
 
+    def test_process_exit_after_sequence_allocation_preserves_other_draft(self):
+        doc, other = draft(), draft()
+        self.store.save_draft(doc)
+        self.store.save_draft(other)
+        child = """
+import os, sys
+from pathlib import Path
+from counter.storage import Store
+store = Store(Path(sys.argv[1]))
+store.db.create_function('interrupt', 0, lambda: os._exit(37))
+store.db.execute('CREATE TEMP TRIGGER interrupted BEFORE INSERT ON invoice_items BEGIN SELECT interrupt(); END')
+store.finalize(store.get_draft(sys.argv[2]), saved_revision=1)
+"""
+        self.assertEqual(run([sys.executable, '-B', '-c', child, str(self.store.root), doc['id']]).returncode, 37)
+        self.assertIsNone(self.store.invoice(doc['id']))
+        self.assertEqual(self.store.get_draft(doc['id'])['revision'], 1)
+        self.assertEqual(self.store.finalize(doc, saved_revision=1)['number'], 'DEMO/26-27/00001')
+        self.assertEqual(self.store.initial_draft()['id'], other['id'])
+
     def test_issued_snapshot_survives_profile_directory_edits_and_reopen(self):
         doc = draft()
         key = self.store.save_customer({'name': 'Before'})

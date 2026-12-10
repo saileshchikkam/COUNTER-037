@@ -313,8 +313,8 @@ function Studio({ initial }: { initial: Initial }) {
     }
     if (choice === 'save' && !await draft.save(true)) return;
     if (choice === 'discard') {
-      await draft.save();
-      await api('discard', { id: before.id });
+      await draft.settled();
+      await api('discard', { id: before.id, revision: draft.savedRevision() });
     }
     load(await api<Draft>('new'));
     document.querySelector('.editor-pane')?.scrollTo(0, 0);
@@ -332,8 +332,10 @@ function Studio({ initial }: { initial: Initial }) {
     });
   };
   const finalize = () => void run(async () => {
-    await draft.settled();
-    const response = await api<{ record: Issued; warning?: string }>('finalize', activeDraft());
+    if (!await draft.save(true)) return;
+    const response = await api<{ record: Issued; warning?: string }>('finalize', {
+      ...activeDraft(), saved_revision: draft.savedRevision(),
+    });
     load(response.record);
     if (response.warning) { report(Error(response.warning)); return; }
     if (preferences.auto_pdf) await download(response.record);

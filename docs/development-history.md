@@ -10,6 +10,7 @@ V0.6 was developed on `codex/v0.6`, building on the original stable baseline at 
 - **Phase 02A** added the tax-type selector and Invoice Book. It moved SQLite to schema 2 with date indexes and separate correction and void records while preserving invoices and financial-year sequences.
 - **V0.5** introduced the seven-page application, catalog memory, local suggestions, sales reports, XLSX exports, preferences and Data Vault. The authoritative test store moved to local application data after a verified copy.
 - **V0.6** improved address sizing and print validation, pasted whitespace, Invoice Book scrolling and saved PDF viewing, desktop-sized catalog dialogs, mobile identity and purchase history, XLSX scopes and restore of a missing original.
+- **V0.7A** protects drafts against stale browser tabs and late saves after discard, hardens scheduled backup recovery on database lock, and provisions a persistent local Python runtime for Codex Run. The [reliability audit](audits/V0.7A-RELIABILITY-AUDIT.md) records the 63-test regression, synthetic workload reconciliation and remaining operating checks.
 
 ## V0.6 verification and open items
 

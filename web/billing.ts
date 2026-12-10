@@ -32,9 +32,15 @@ export function money(paise?: string | null) {
 }
 
 async function request(action: string, data: object, options?: RequestInit) {
+  const body = JSON.stringify(data);
+  // Browsers limit the bytes available to requests that outlive the page.
+  const keepalive = options?.keepalive && new Blob([body]).size <= 60 * 1024;
   const response = await fetch('/api/' + action, {
-    ...options, method: 'POST', body: JSON.stringify(data),
+    ...options, keepalive, method: 'POST', body,
     headers: { 'X-Counter-037': 'billing', 'Content-Type': 'application/json' },
+  }).catch((error: unknown) => {
+    if (options?.signal?.aborted) throw error;
+    throw Error('Billing Studio could not reach its local data service. Check the preview and retry.');
   });
   if (!response.ok) {
     const result = await response.json().catch(() => ({}));
@@ -91,7 +97,7 @@ export function useDraft(initial: Invoice, saved: boolean, report: (error: unkno
   const scheduled = useRef<number>();
   const queue = useRef<Promise<boolean>>(Promise.resolve(true));
 
-  const save = useCallback((force = false) => {
+  const save = useCallback((force = false, keepalive = false) => {
     window.clearTimeout(scheduled.current);
     scheduled.current = undefined;
     const snapshot = current.current;
@@ -101,7 +107,7 @@ export function useDraft(initial: Invoice, saved: boolean, report: (error: unkno
       if (lastSaved.current >= snapshot.revision || (!force && snapshot.revision === 0)) return true;
       setStatus('saving');
       try {
-        await api('save', snapshot);
+        await api('save', { ...snapshot, base_revision: lastSaved.current }, keepalive ? { keepalive: true } : undefined);
         if (current.current.id === snapshot.id && !isIssued(current.current)) {
           lastSaved.current = snapshot.revision;
           setStatus(current.current.revision === snapshot.revision ? 'saved' : 'unsaved');
@@ -146,7 +152,7 @@ export function useDraft(initial: Invoice, saved: boolean, report: (error: unkno
         event.returnValue = true;
       }
     };
-    const hidden = () => { if (document.hidden && dirty()) void save(); };
+    const hidden = () => { if (document.hidden && dirty()) void save(false, true); };
     const flush = async () => {
       document.documentElement.dataset.closeState = 'pending';
       document.documentElement.dataset.closeState = await save() ? 'ready' : 'failed';
@@ -161,5 +167,6 @@ export function useDraft(initial: Invoice, saved: boolean, report: (error: unkno
       window.clearTimeout(scheduled.current);
     };
   }, [save]);
-  return { record, current, status, update, load, save, dirty, settled: () => queue.current };
+  return { record, current, status, update, load, save, dirty,
+    settled: () => queue.current, savedRevision: () => lastSaved.current };
 }

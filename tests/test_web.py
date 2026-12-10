@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 from xml.etree import ElementTree
 from zipfile import ZipFile
 
@@ -79,6 +80,13 @@ class WebTests(unittest.TestCase):
         return response, json.loads(content) if response.getheader('Content-Type', '').startswith('application/json') else content
 
     def api(self, action, value=None):
+        if action == 'finalize':
+            if not self.store.invoice(value['id']):
+                self.api('save', value)
+            value = {**value, 'saved_revision': value['revision']}
+        elif action == 'save' and 'base_revision' not in value:
+            previous = self.store.get_draft(value['id'])
+            value = {**value, 'base_revision': previous['revision'] if previous else -1}
         response, content = self.call('api/' + action, value)
         self.assertEqual(response.status, 200, content if response.status != 200 else '')
         return content
@@ -107,6 +115,64 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.call('api/initialize', host='elsewhere.example:3707')[0].status, 403)
         self.assertEqual(self.call('assets/../../counter.sqlite3', method='GET')[0].status, 404)
         self.assertEqual(self.call('api/discard', method='GET')[0].status, 404)
+
+    def test_stale_tab_cannot_overwrite_issue_or_recreate_a_draft(self):
+        original = self.draft()
+        latest = {**original, 'base_revision': 0}
+        self.assertEqual(self.call('api/save', latest)[0].status, 200)
+        self.assertEqual(self.call('api/save', latest)[0].status, 200)
+        stale = {**latest, 'revision': 9, 'date': '2026-04-30'}
+        self.assertEqual(self.call('api/save', stale)[0].status, 422)
+        self.assertEqual(self.call('api/finalize', {**stale, 'saved_revision': 0})[0].status, 422)
+        self.assertEqual(self.call('api/finalize', {**stale, 'saved_revision': 1})[0].status, 422)
+        self.assertEqual(self.call('api/discard', {'id': original['id'], 'revision': 0})[0].status, 422)
+        self.assertEqual(self.store.get_draft(original['id'])['date'], original['date'])
+        self.api('discard', {'id': original['id'], 'revision': 1})
+        self.assertEqual(self.call('api/save', stale)[0].status, 422)
+        self.assertEqual(self.call('api/finalize', {**latest, 'saved_revision': 1})[0].status, 422)
+        self.assertIsNone(self.store.get_draft(original['id']))
+        self.assertFalse(self.store.recent_invoices())
+
+    def test_busy_and_read_only_database_report_failed_save(self):
+        draft = {**self.draft(), 'base_revision': 0}
+        self.store.db.execute('PRAGMA busy_timeout=0')
+        with contextlib.closing(open_test_store(self.root, seed_private=False)) as other, other.transaction():
+            reply, content = self.call('api/save', draft)
+            self.assertEqual(reply.status, 503)
+            self.assertIn('database is busy', content['error'])
+            self.assertEqual(self.store.get_draft(draft['id'])['revision'], 0)
+        self.store.db.execute('PRAGMA query_only=ON')
+        try:
+            reply, content = self.call('api/save', draft)
+            self.assertEqual(reply.status, 500)
+            self.assertIn('Could not write', content['error'])
+            self.assertEqual(self.store.get_draft(draft['id'])['revision'], 0)
+        finally:
+            self.store.db.execute('PRAGMA query_only=OFF')
+        self.assertEqual(self.call('api/save', draft)[0].status, 200)
+        self.assertEqual(self.store.get_draft(draft['id'])['revision'], 1)
+
+    def test_automatic_backup_retries_after_database_lock(self):
+        vault = self.billing.vault
+        self.store.db.execute('PRAGMA busy_timeout=0')
+        with contextlib.closing(open_test_store(self.root, seed_private=False)) as other, other.transaction():
+            vault.tick()
+            self.assertIsNone(self.store.setting('daily_backup'))
+        vault.next_check = 0
+        vault.tick()
+        self.assertTrue(self.store.setting('daily_backup'))
+        self.assertTrue(vault.status()['healthy'])
+
+    def test_missing_archive_with_unknown_renderer_keeps_issued_snapshot(self):
+        invoice = self.api('finalize', self.draft())['record']
+        original = self.store.invoice(invoice['id'])
+        self.store.archived_document(original).unlink()
+        with patch.object(self.store, 'invoice', return_value={**original, 'template_version': 'future-test'}):
+            response, content = self.call('api/book-document', {'id': original['id'], 'page': 0, 'recover': True})
+        self.assertEqual(response.status, 422)
+        self.assertIn('historical template is unavailable', content['error'])
+        self.assertEqual(self.store.invoice(original['id']), original)
+        self.assertIsNone(self.store.archived_document(original))
 
     def test_initial_preview_has_private_supplier_fields_separate_from_party(self):
         initial = self.api('initialize')
@@ -152,7 +218,7 @@ class WebTests(unittest.TestCase):
             recovery = Billing(reopened).initialize()['record']
         self.assertEqual(recovery['entry']['description'], draft['entry']['description'])
         self.assertEqual(recovery['items'], draft['items'])
-        response, _ = self.call('api/save', {**draft, 'revision': 0})
+        response, _ = self.call('api/save', {**draft, 'revision': 0, 'base_revision': 0})
         self.assertEqual(response.status, 422)
 
     def test_customer_and_product_persistence(self):
@@ -227,7 +293,7 @@ class WebTests(unittest.TestCase):
         preview = self.api('preview', {'record': draft, 'page': 0})['result']['totals']
         self.assertEqual((preview['gross'], preview['taxable'], preview['igst']), ('200000', '179984', '20016'))
         self.assertIsNone(preview['cgst'])
-        response, failure = self.call('api/finalize', draft)
+        response, failure = self.call('api/finalize', {**draft, 'saved_revision': draft['revision']})
         self.assertEqual(response.status, 422)
         self.assertIn('Select CGST + SGST', failure['error'])
         self.assertIsNone(self.store.invoice(draft['id']))
@@ -393,7 +459,7 @@ class WebTests(unittest.TestCase):
         self.api('save', overflow)
         self.assertIn('approved invoice area', self.api('preview', {'record': overflow, 'page': 0})['address_warning'])
         for endpoint in ('validate', 'finalize', 'export'):
-            self.assertEqual(self.call('api/' + endpoint, overflow)[0].status, 422)
+            self.assertEqual(self.call('api/' + endpoint, {**overflow, 'saved_revision': 2})[0].status, 422)
         self.assertIsNone(self.store.invoice(draft['id']))
 
     def test_v06_mobile_identity_equivalence_without_automatic_merge(self):

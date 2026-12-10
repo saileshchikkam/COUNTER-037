@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sqlite3
 from time import monotonic
 
 from .domain import BillingError, require
@@ -99,8 +100,9 @@ class Vault:
         if monotonic() < self.next_check:
             return
         self.next_check = monotonic() + 300
-        if self.store.setting('daily_backup') != date.today().isoformat():
-            try:
+        try:
+            if self.store.setting('daily_backup') != date.today().isoformat():
                 self.create(automatic=True)
-            except (BillingError, OSError):
-                pass
+        except (BillingError, OSError, sqlite3.Error):
+            # A scheduled backup can retry while the local server remains available.
+            pass

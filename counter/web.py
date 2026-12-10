@@ -175,7 +175,7 @@ class Billing:
         require(self.store.profile()['series'] == TEST_SERIES, 'The testing invoice series must be TST.')
         if not self.store.invoice(record['id']):
             require(party_address_fits(party_data(record['party'])['address']), ADDRESS_WARNING)
-        invoice = self.store.finalize(record)
+        invoice = self.store.finalize(record, saved_revision=record.get('saved_revision'))
         try:
             self.archive(invoice)
         except (OSError, BillingError, RuntimeError):
@@ -269,10 +269,14 @@ class Billing:
             case 'preview':
                 return self.preview(data)
             case 'save':
-                store.save_draft(data)
+                base = data.get('base_revision')
+                require(type(base) is int and base >= -1, 'Reload Billing Studio before saving.')
+                store.save_draft(data, base_revision=base)
                 return {'revision': data['revision']}
             case 'discard':
-                store.discard(data['id'])
+                revision = data.get('revision')
+                require(type(revision) is int and revision >= -1, 'Reload Billing Studio before deleting.')
+                store.discard(data['id'], revision)
                 return {}
             case 'item':
                 item = item_data(data)
@@ -334,6 +338,8 @@ class Billing:
                 require(party_address_fits(party_data(data['party'])['address']), ADDRESS_WARNING)
                 return wire_result(final_values(data, store.profile())[2])
             case 'finalize':
+                revision = data.get('saved_revision')
+                require(type(revision) is int and revision >= 0, 'Reload Billing Studio and save the current draft before issuing.')
                 return self.finalize(data)
             case 'backup':
                 return {'name': store.backup(self.backups).name}
@@ -429,7 +435,13 @@ class Handler(BaseHTTPRequestHandler):
             self.reply_json(422, {'error': str(error)})
         except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
             self.reply_json(400, {'error': 'Check the fields and retry the operation.'})
-        except (OSError, sqlite3.Error, RuntimeError):
+        except sqlite3.Error as error:
+            code = getattr(error, 'sqlite_errorcode', 0) & 255
+            if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                self.reply_json(503, {'error': 'The billing database is busy. Wait a moment and retry.'})
+            else:
+                self.reply_json(500, {'error': 'Could not write to the billing database. Check local storage and retry.'})
+        except (OSError, RuntimeError):
             self.reply_json(500, {'error': 'Could not complete the operation. Check local storage and retry.'})
 
 

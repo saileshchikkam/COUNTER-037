@@ -142,19 +142,20 @@ class Store:
             self.audit('profile.updated')
         return profile
 
-    def save_draft(self, data):
+    def save_draft(self, data, *, base_revision=None):
         draft = draft_data(data)
         key, revision, snapshot = draft['id'], draft['revision'], encode(draft)
         with self.transaction():
             require(not self.db.execute('SELECT 1 FROM invoices WHERE id=?', (key,)).fetchone(),
                     'This draft has already been issued.')
             previous = self.db.execute('SELECT revision,snapshot FROM drafts WHERE id=?', (key,)).fetchone()
+            self.check_draft_available(key)
             self.check_correction(draft, previous)
             if previous and previous['revision'] >= revision:
                 require(previous['revision'] == revision and previous['snapshot'] == snapshot,
                         'A newer draft revision is already saved. Reopen the draft to recover it.')
-                self.set_setting('active_draft', key)
                 return
+            self.check_draft_revision(previous, base_revision)
             self.db.execute('''INSERT INTO drafts VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET
                     revision=excluded.revision,snapshot=excluded.snapshot,updated=excluded.updated''',
                             (key, revision, snapshot, now()))
@@ -179,11 +180,21 @@ class Store:
                     'Issued invoices cannot be deleted.')
             if revision is not None:
                 previous = self.db.execute('SELECT revision FROM drafts WHERE id=?', (key,)).fetchone()
-                require(previous and previous['revision'] == revision, 'The draft changed. Refresh the Invoice Book before deleting.')
+                self.check_draft_revision(previous, revision)
             self.db.execute('DELETE FROM drafts WHERE id=?', (key,))
             if self.setting('active_draft') == key:
                 self.set_setting('active_draft', None)
             self.audit('draft.discarded', key)
+
+    def check_draft_available(self, key):
+        require(not self.db.execute("SELECT 1 FROM audit WHERE event='draft.discarded' AND subject=?", (key,)).fetchone(),
+                'This draft was deleted. Reload Billing Studio before continuing.')
+
+    @staticmethod
+    def check_draft_revision(previous, revision):
+        if revision is not None:
+            require((previous['revision'] if previous else -1) == revision,
+                    'This draft changed in another tab. Reload Billing Studio or reopen the saved draft before continuing.')
 
     def check_correction(self, draft, previous):
         original = draft.get('correction_of')
@@ -253,7 +264,7 @@ class Store:
         return [(row['id'], json.loads(row['snapshot'])) for row in
                 self.db.execute('SELECT id,snapshot FROM products ORDER BY description COLLATE NOCASE')]
 
-    def finalize(self, record):
+    def finalize(self, record, *, saved_revision=None):
         key = record['id']
         with self.transaction():
             existing = self.invoice(key)
@@ -261,7 +272,11 @@ class Store:
                 return existing
             draft, profile, result = final_values(record, self.profile())
             previous = self.db.execute('SELECT revision,snapshot FROM drafts WHERE id=?', (key,)).fetchone()
+            self.check_draft_available(key)
+            self.check_draft_revision(previous, saved_revision)
             self.check_correction(draft, previous)
+            if saved_revision is not None:
+                require(previous and previous['snapshot'] == encode(draft), 'Save the current draft before issuing.')
             require(not previous or previous['revision'] < draft['revision'] or previous['snapshot'] == encode(draft),
                     'Reopen the newer saved draft before issuing.')
             year = financial_year(draft['date'])
@@ -292,7 +307,8 @@ class Store:
                 self.db.execute('INSERT INTO invoice_corrections VALUES(?,?)', (key, draft['correction_of']))
                 self.audit('invoice.test-correction-issued', key)
             self.db.execute('DELETE FROM drafts WHERE id=?', (key,))
-            self.set_setting('active_draft', None)
+            if self.setting('active_draft') == key:
+                self.set_setting('active_draft', None)
             self.set_setting('active_invoice', key)
             self.audit('invoice.issued', key)
             remember(self, draft, stamp)

@@ -151,7 +151,10 @@ def draft_data(record):
     require(record['supply'] in STATES, 'Select a place of supply.')
     require(type(record['reverse']) is bool, 'Select reverse charge.')
     require(re.fullmatch(r'\d{4}-\d{2}-\d{2}', record['date']), 'Select the invoice date.')
-    invoice_date = date.fromisoformat(record['date'])
+    try:
+        invoice_date = date.fromisoformat(record['date'])
+    except ValueError:
+        raise BillingError('Enter a valid calendar date for this invoice.') from None
     require(2000 <= invoice_date.year <= 2099, 'Invoice date must be between 2000 and 2099.')
     require(len(record['items']) <= 250, 'An invoice can contain up to 250 products.')
     entry = record.get('entry') or {}
