@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { api, downloadFile, errorMessage, money } from './billing';
-import type { Theme } from './billing';
-import { Button, Dialog, Field, Select } from './material';
+import type { Profile, Theme } from './billing';
+import type { Appearance } from './appearance';
+import { Button, Dialog, Field, Icon, Select } from './material';
 import type { SelectOption } from './material';
 import type { CatalogCustomer, CatalogProduct } from './Suggestion';
 import './pages.css';
@@ -332,49 +333,78 @@ export function VaultPage({ restore }: { restore: (name: string) => Promise<void
   </div>;
 }
 
-const settingsSections = [['profile', 'Business Profile'], ['numbering', 'Invoice Numbering'], ['printing', 'Invoice and Printing'],
-  ['vault', 'Data Vault'], ['appearance', 'Appearance'], ['shortcuts', 'Keyboard Shortcuts'], ['about', 'About COUNTER-037']];
+const settingsGroups = [
+  ['Business', [['profile', 'Business Profile', 'edit'], ['numbering', 'Invoice Numbering', 'edit'], ['printing', 'Invoice and Printing', 'print'], ['vault', 'Data Vault', 'save']]],
+  ['Preferences', [['appearance', 'Appearance', 'sun'], ['shortcuts', 'Keyboard Shortcuts', 'plus']]],
+  ['', [['about', 'About COUNTER-037', 'right']]],
+] as const;
 
-export function SettingsPage({ section, restore, profileName, editProfile, preferences, changePreferences, states, theme, toggleTheme, navigate }: {
+export function SettingsPage({ section, restore, profile, editProfile, preferences, changePreferences, states, theme, changeTheme, appearance, changeAppearance, navigate }: {
   section?: string; restore: (name: string) => Promise<void>;
-  profileName: string; editProfile: () => void; preferences: Preferences; changePreferences: (values: Preferences) => void;
-  states: SelectOption[]; theme: Theme; toggleTheme: () => void; navigate: (path: string) => void;
+  profile: Profile; editProfile: () => void; preferences: Preferences; changePreferences: (values: Preferences) => void;
+  states: SelectOption[]; theme: Theme; changeTheme: (theme: Theme) => void; navigate: (path: string) => void;
+  appearance: Appearance; changeAppearance: (value: Appearance) => void;
 }) {
   const [values, setValues] = useState(preferences);
   const [feedback, setFeedback] = useState('');
   const operation = useAction();
-  const selected = settingsSections.some(([id]) => id === section) ? section : 'profile';
-  return <main className="utility-page" id="page-content"><h1>Settings</h1>
+  const selected = settingsGroups.some(([, items]) => items.some(([id]) => id === section)) ? section : 'profile';
+  return <main className="utility-page settings-workspace" id="page-content"><h1>Settings</h1>
     <div className="settings-layout">
-      <nav className="settings-sections" aria-label="Settings sections">{settingsSections.map(([id, label]) =>
+      <nav className="settings-sections" aria-label="Settings sections">{settingsGroups.map(([group, items]) =>
+        <div key={group || 'about'} className={group ? 'settings-group' : 'settings-group settings-about'}>
+        {group && <p>{group}</p>}{items.map(([id, label, icon]) =>
         <a key={id} href={'/settings#' + id} aria-current={id === selected ? 'location' : undefined}
           onClick={event => { if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
             event.preventDefault(); navigate('/settings#' + id); } }}>
-          {label}</a>)}</nav>
+          <Icon name={icon} />{label}</a>)}{!group && <small>V0.8C</small>}</div>)}</nav>
       <div className="settings-panel" key={selected}>
-    {selected === 'profile' && <section><h2>Business Profile</h2><p>{profileName || 'Business profile required'}</p>
-      <Button kind="outlined" onClick={editProfile}>Edit business, GSTIN, contact, bank details and terms</Button></section>}
+    {selected === 'profile' && <section><div className="utility-heading"><h2>Business Profile</h2>
+      <Button kind="outlined" onClick={editProfile}>Edit business</Button></div>
+      <h3>{profile.name || 'Business profile required'}</h3><dl className="profile-summary">
+      {([['GSTIN', profile.gstin], ['Address', profile.address], ['Phone', profile.phone], ['Bank details', profile.bank], ['Terms', profile.terms]] as const)
+        .filter(([, value]) => value).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+      </dl></section>}
     {selected === 'printing' && <section><h2>Invoice and Printing</h2>
-      <div className="utility-fields">
+      <div className="preference-row printing-row"><span>Default place of supply</span>
         <Select label="Default place of supply" value={values.supply} options={[[ '', 'Use supplier state' ], ...states]}
           onValue={supply => setValues({ ...values, supply })} />
+      </div><div className="preference-row printing-row"><span>PDF after finalization</span>
         <Select label="PDF after finalization" value={values.auto_pdf ? 'auto' : 'manual'}
           options={[[ 'auto', 'Download printable PDF' ], [ 'manual', 'Archive and download on demand' ]]}
           onValue={value => setValues({ ...values, auto_pdf: value === 'auto' })} />
+      </div>
         <Button kind="filled" disabled={operation.busy} onClick={() => void operation.run(async () => {
           setFeedback(''); changePreferences(await api('preferences-save', values));
           setFeedback('Invoice preferences saved.');
         })}>Save invoice preferences</Button>
-      </div>
       {feedback && <p role="status">{feedback}</p>}{operation.error && <p role="alert" className="field-error">{operation.error}</p>}
     </section>}
     {selected === 'numbering' && <InvoiceNumbering />}
     {selected === 'vault' && <VaultPage restore={restore} />}
-    {selected === 'appearance' && <section><h2>Appearance</h2><Button kind="outlined" onClick={toggleTheme}>Switch to {theme === 'light' ? 'dark' : 'light'} theme</Button></section>}
+    {selected === 'appearance' && <section><h2>Appearance</h2><h3>Color theme</h3>
+      <div className="theme-choices" role="group" aria-label="Color theme">
+        {(['light', 'dark', 'system'] as const).map(choice => <button type="button" key={choice} aria-pressed={choice === theme}
+          onClick={() => changeTheme(choice)}><span className={`theme-mini ${choice}`} aria-hidden="true"><i /><i /><i /></span>
+          {choice[0].toUpperCase() + choice.slice(1)}</button>)}
+      </div>
+      <div className="preference-row"><span>Interface text size</span><Select label="Text size" value={appearance.text}
+        onValue={value => changeAppearance({ ...appearance, text: value as Appearance['text'] })}
+        options={[[ 'small', 'Small' ], [ 'default', 'Default' ], [ 'large', 'Large' ]]} /></div>
+      <div className="preference-row"><span>Workspace density</span><Select label="Density" value={appearance.density}
+        onValue={value => changeAppearance({ ...appearance, density: value as Appearance['density'] })}
+        options={[[ 'compact', 'Compact' ], [ 'comfortable', 'Comfortable' ]]} /></div>
+      <div className="preference-row"><span>Reduce animations</span><md-switch aria-label="Reduce animations"
+        selected={appearance.reduce || undefined} onClick={() => changeAppearance({ ...appearance, reduce: !appearance.reduce })} /></div>
+    </section>}
     {selected === 'shortcuts' && <section><h2>Keyboard Shortcuts</h2>
-      <dl className="shortcuts"><dt>Save draft</dt><dd>Ctrl + S</dd><dt>Add or update product</dt><dd>Ctrl + Enter</dd>
-        <dt>Finalize and print</dt><dd>Ctrl + P</dd><dt>Exit full-screen preview</dt><dd>Esc</dd></dl></section>}
-    {selected === 'about' && <section><h2>About COUNTER-037</h2><p>V0.8B · Local testing · GST Invoice v1.2</p></section>}
+      <h3>Product entry</h3><dl className="shortcuts"><dt>Add or update product</dt><dd><kbd>Ctrl</kbd> + <kbd>Enter</kbd></dd></dl>
+      <h3>Saving and finalization</h3><dl className="shortcuts"><dt>Save draft</dt><dd><kbd>Ctrl</kbd> + <kbd>S</kbd></dd>
+        <dt>Finalize and print</dt><dd><kbd>Ctrl</kbd> + <kbd>P</kbd></dd></dl>
+      <h3>Document actions</h3><dl className="shortcuts"><dt>Exit full-screen preview</dt><dd><kbd>Esc</kbd></dd></dl></section>}
+    {selected === 'about' && <section><h2>About COUNTER-037</h2><p>Version 0.8C · GST Invoice v1.2</p>
+      <p>Local test environment. Records and documents are stored on this computer.</p>
+      <Button kind="outlined" onClick={() => navigate('/settings#vault')}>View storage and backups</Button></section>}
       </div></div>
   </main>;
 }
@@ -386,7 +416,7 @@ function InvoiceNumbering() {
   const resource = useResource<Numbering>('numbering', JSON.stringify({ year: Number(year) }), valid);
   const data = resource.data;
   return <section><h2>Invoice Numbering</h2>
-    <Field label="Financial year starting in April" value={year} mode="numeric" max={4} onValue={setYear} />
+    <Field className="number-year" label="Financial year starts in April" value={year} mode="numeric" max={4} onValue={setYear} />
     {valid && (data ? <NumberingForm key={year + ':' + data.style_revision + ':' + data.locked} year={Number(year)} data={data} refresh={resource.refresh} />
       : <ResourceStatus error={resource.error} />)}
   </section>;
@@ -414,23 +444,21 @@ function NumberingForm({ year, data, refresh }: { year: number; data: Numbering;
     ? Array.from({ length: 5 }, (_, index) => head + (BigInt(initial) + BigInt(index)).toString().padStart(pad ? Number(padding) : 1, '0'))
       .filter(value => /^[A-Z0-9/-]{1,16}$/.test(value)) : [];
   return <>
-    <dl className="utility-totals">
-      <div><dt>Active test series</dt><dd>{data.series}</dd></div><div><dt>Last issued in series</dt><dd>{data.last ?? 'None'}</dd></div>
-      <div><dt>Upcoming number</dt><dd>{data.next[0] ?? 'Series is full'}</dd></div>
-    </dl>
-    {data.next.length > 0 && <p className="number-options">Scheduled next · {data.next.join(' · ')}</p>}
-    <p>{data.locked ? 'An issued series keeps its format. Choose an unused format or account for intervening paper bills to move the next number forward.' :
-      'Enter 234 to continue after paper bill 233. Financial-year tracking stays enabled for every format.'}</p>
+    <dl className="next-number"><dt>Next invoice number</dt><dd>{data.next[0] ?? 'Series is full'}</dd></dl>
     {data.mode === 'legacy' && data.locked && <Select label="Change to make" value={legacyForward ? 'forward' : 'format'}
       onValue={value => { setLegacyForward(value === 'forward'); setInitial(value === 'forward' ? '' : '1'); }}
       options={[[ 'format', 'Set up an unused series' ], [ 'forward', 'Reconcile the active series' ]]} />}
-    <div className="utility-fields">
+    <div className="number-fields">
       <Field label={data.locked ? 'Next eligible number' : 'Starting number'} value={initial} onValue={setInitial} mode="numeric" max={16} />
-      {!legacyForward && <>
-        <Select label="Leading zeros" value={pad ? 'yes' : 'no'} onValue={value => setPad(value === 'yes')}
-          options={[[ 'yes', 'Pad to minimum width' ], [ 'no', 'No leading zeros' ]]} />
-        <Select label="Minimum digit count" value={padding} onValue={setPadding} disabled={!pad}
-          options={[1, 2, 3, 4, 5, 6].map(n => [String(n), String(n)] as SelectOption)} />
+      {!legacyForward && <Select label="Number format" value={pad ? padding : 'none'} onValue={value => {
+        setPad(value !== 'none'); if (value !== 'none') setPadding(value);
+      }} options={[[pad && padding === '1' ? '1' : 'none', '1, 2, 3'], ...[2, 3, 4, 5, 6].map(n =>
+        [String(n), [1, 2, 3].map(i => String(i).padStart(n, '0')).join(', ')] as SelectOption)]} />}
+    </div>
+    <details className="number-advanced"><summary>Advanced Numbering Options</summary>
+      <p className="quiet-text">Test series {data.series} · Last issued {data.last ?? 'None'}</p>
+      {data.locked && <p className="quiet-text">An issued series keeps its format. A forward adjustment requires a reconciliation reason.</p>}
+      {!legacyForward && <div className="number-fields">
         <Select label="Business prefix" value={usePrefix ? 'yes' : 'no'} onValue={value => setUsePrefix(value === 'yes')}
           options={[[ 'no', 'Hide' ], [ 'yes', 'Show' ]]} />
         {usePrefix && <Field label="Custom prefix" value={prefix} onValue={setPrefix} max={10} />}
@@ -438,13 +466,13 @@ function NumberingForm({ year, data, refresh }: { year: number; data: Numbering;
           options={[[ 'no', 'Hide' ], [ 'yes', 'Show' ]]} />
         {(useYear || usePrefix) && <Select label="Separator" value={separator} onValue={setSeparator}
           options={[[ '', 'None' ], [ '-', 'Hyphen' ], [ '/', 'Slash' ]]} />}
-      </>}
-    </div>
+      </div>}
+    </details>
     {data.locked && <Field label="Paper bill reconciliation reason" type="textarea" value={reason} onValue={setReason} max={500} />}
-    {!legacyForward && <p className="number-options" aria-live="polite">Preview · {example.join(' · ') || 'Enter a valid number and format'}</p>}
+    {!legacyForward && <p className="number-options" aria-live="polite">Upcoming sequence · {example.join(' · ') || 'Enter a valid number and format'}</p>}
     <Button kind="filled" disabled={action.busy || !valid || !legacyForward && !example.length} onClick={() => void action.run(async () => {
       setConfirmation({ proposed: await api<Numbering>('numbering-preview', values), values });
-    })}>Review numbering</Button>
+    })}>Review and save</Button>
     {action.error && <p role="alert" className="field-error">{action.error}</p>}
     {confirmation && <Dialog title="Confirm invoice numbering" close={() => setConfirmation(undefined)} actions={<>
       <Button onClick={() => setConfirmation(undefined)} disabled={action.busy}>Cancel</Button>

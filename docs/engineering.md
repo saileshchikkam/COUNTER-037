@@ -47,7 +47,8 @@ The authoritative checkout for this installation is `D:\COUNTER-037`. Verify tha
 ## Application lifecycle
 
 - Settings contains the Data Vault and Keyboard Shortcuts sections. Older `/data-vault` links resolve to `/settings#vault`. Navigation keeps the running editor and its draft state. Reloading or reopening initializes the saved draft and preferences from SQLite.
-- The startup view uses the bundled, original monochrome Ganesha mark and the configured business name. It presents for about 3.5 seconds during normal launch and refresh, bypasses the presentation delay with reduced motion, and shows progress only while initialization is pending. Internal navigation keeps the application mounted.
+- The startup view uses the bundled Ganesha mark and configured business name at full opacity. The local server escapes the startup name into the HTML response. The subtitle types in about 1.4 seconds, pauses briefly, then gives way to a loading line in the same slot. The editor opens when initialization is ready and the roughly 3.5-second presentation completes. The app and operating system reduced-motion settings bypass the decorative timing. Startup errors provide a retry. Internal navigation keeps the application mounted.
+- Appearance stores Light, Dark or System in the local database. Text size, density and reduced animation settings persist in the browser profile for its local origin. These preferences apply to the interface and preserve printed document typography.
 - The development Run action owns a shared loopback server. Closing a browser tab does not stop it. The existing desktop development wrapper asks the page to flush the draft before closing, then stops only the worker it started. The per-store lock prevents simultaneous server ownership. Future packaging must preserve this distinction and use a separate installer lifecycle.
 
 ## Private build and recovery

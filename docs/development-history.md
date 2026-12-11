@@ -14,6 +14,7 @@ V0.6 was developed on `codex/v0.6`, building on the original stable baseline at 
 - **V0.7B** verifies restart persistence, backup scheduling, cache-only frontend installation and the remaining browser checks. The [operational readiness audit](audits/V0.7B-OPERATIONAL-READINESS.md) tracks the 127-check crosswalk and the native and owner checks still open.
 - **V0.8A** adds explicitly confirmed, financial-year-specific TST numbering, a non-reserving draft proposal, checksum-verified calendar folders for owner-readable PDFs, optional local XLSX copies and a four-panel Data Vault. See the [V0.8A audit](audits/V0.8A-NUMBERING-AND-DOCUMENTS.md).
 - **V0.8B** introduces customizable test identifiers with a documented reconciliation path, consolidated Settings, a simplified Business Reports page and an original monochrome Ganesha mark. See the [V0.8B audit](audits/V0.8B-CUSTOMIZATION-AND-REPORTS.md).
+- **V0.8C** applies Soft Precision across the existing pages, adds persistent Appearance controls and simplifies numbering presentation. See the [visual and regression audit](audits/V0.8C-SOFT-PRECISION.md).
 
 ## V0.6 verification and open items
 

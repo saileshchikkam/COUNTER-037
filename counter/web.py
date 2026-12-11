@@ -7,6 +7,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from html import escape
 import json
 import os
 from mimetypes import guess_type
@@ -452,7 +453,7 @@ class Billing:
             case 'profile':
                 return store.save_profile({**data, 'series': TEST_SERIES})
             case 'theme':
-                require(data['theme'] in ('light', 'dark'), 'Unknown theme.')
+                require(data['theme'] in ('light', 'dark', 'system'), 'Unknown theme.')
                 store.set_setting('web_theme', data['theme'])
                 return {}
             case 'validate':
@@ -541,7 +542,11 @@ class Handler(BaseHTTPRequestHandler):
             self.reply_json(404, {'error': 'Build Billing Studio with npm.cmd run build first.'})
             return
         content_type = 'text/javascript' if target.suffix == '.js' else guess_type(target)[0]
-        self.reply(200, target.read_bytes(), content_type or 'application/octet-stream')
+        body = target.read_bytes()
+        if name == 'index.html':
+            brand = self.server.billing.store.profile()['name'] or 'COUNTER-037'
+            body = body.replace(b'__COUNTER_BRAND__', escape(brand, quote=True).encode('utf-8'))
+        self.reply(200, body, content_type or 'application/octet-stream')
 
     def do_POST(self):
         if (self.local_host is None or

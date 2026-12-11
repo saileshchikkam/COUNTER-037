@@ -1,6 +1,6 @@
 # COUNTER-037 engineering guide
 
-Billing Studio is an offline-first GST billing application. V0.8B refines local business settings, reporting and test numbering.
+Billing Studio is an offline-first GST billing application. V0.8C applies the Soft Precision visual system.
 
 ## Workspace and delivery
 
@@ -13,6 +13,7 @@ Billing Studio is an offline-first GST billing application. V0.8B refines local 
 ## Product and financial contracts
 
 - Keep Billing Studio as the entry page. Keep the editor, A4 preview and Billing Bar available on the same screen. Use official Material Web components, centralized navy and monochromatic tokens, accessible labels, visible focus, and compact navigation.
+- Apply Soft Precision shapes through Material Web component tokens. Preserve Business Setup geometry and the square A4 document surface. Keep private visual evidence outside Git and use synthetic screenshot data.
 - Preserve GST Invoice v1.2. Layout changes need owner review. Keep both bordered rate slots, leave unused slots blank, omit inapplicable amounts, and retain Total. MRP and landline are excluded.
 - Prices include GST. Keep List Price separate from Selling Price and require an explicit action to copy it. Use the versioned decimal engine, half-up rounding, integer paise and the existing 5%/18% GST rules. Preserve place-of-supply validation and financial-year numbering.
 - Keep issuance transactional and idempotent. Preserve issued invoice, business, buyer, item, tax, and template snapshots. Keep draft operations revision-checked and finalized test voids audited. Protect historical amounts and invoice numbers.

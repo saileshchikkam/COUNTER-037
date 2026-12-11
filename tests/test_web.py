@@ -317,6 +317,18 @@ class WebTests(unittest.TestCase):
         self.assertEqual(initial['preview']['pages'], 1)
         self.assertTrue(self.store.setting(TEST_SETTING))
 
+    def test_system_theme_persists_and_startup_brand_is_html_escaped(self):
+        self.api('theme', {'theme': 'system'})
+        self.assertEqual(self.api('initialize')['theme'], 'system')
+        self.assertEqual(self.call('api/theme', {'theme': 'invalid'})[0].status, 422)
+        self.store.save_profile({**PROFILE, 'name': 'Example "Shop" <Store> & Co.'})
+        shell = self.root / 'index.html'
+        shell.write_text('<meta name="counter-brand" content="__COUNTER_BRAND__">', encoding='utf-8')
+        with patch('counter.web.DIST', self.root):
+            response, content = self.call('', method='GET')
+        self.assertEqual(response.status, 200)
+        self.assertIn(b'Example &quot;Shop&quot; &lt;Store&gt; &amp; Co.', content)
+
     def test_mixed_rates_and_6000_rounding(self):
         expected = dict(gross='200000', taxable='179984', tax='20016', cgst='10008', sgst='10008', igst=None)
         self.assertEqual(self.api('validate', self.draft())['totals'], expected)

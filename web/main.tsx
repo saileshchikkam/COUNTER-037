@@ -9,10 +9,13 @@ import { Editor } from './Editor';
 import { bookRoute, InvoiceBook } from './InvoiceBook';
 import { Preview } from './Preview';
 import { CatalogPage, ReportsPage, SettingsPage } from './Pages';
+import { readAppearance, setResolvedTheme, useMedia } from './appearance';
+import type { Appearance } from './appearance';
 import type { Numbering } from './Pages';
 import type { CatalogCustomer, CatalogProduct } from './Suggestion';
 import './theme.css';
 import './studio.css';
+import './soft-precision.css';
 
 type Choice = { id?: string | null; title: string; detail?: string; choose: () => void };
 type Modal =
@@ -46,7 +49,7 @@ function ProfileDialog({ profile, states, busy, close, save }: {
   const [error, setError] = useState('');
   const fields = [['name', 'Business name', 100], ['gstin', 'Supplier GSTIN', 15], ['phone', 'Cell number', 25],
     ['address', 'Complete address', 240], ['bank', 'Bank details', 200], ['terms', 'Terms & conditions', 440]] as const;
-  return <Dialog title="Business setup" close={close} actions={<>
+  return <Dialog title="Business setup" size="profile" close={close} actions={<>
     <Button onClick={close} disabled={busy}>Cancel</Button>
     <Button kind="filled" disabled={busy} onClick={() => { void save(draft).then(ok => {
       if (!ok) setError('Check the supplier name, GSTIN, address and state before saving.');
@@ -118,6 +121,9 @@ function Studio({ initial }: { initial: Initial }) {
     if (studioPage) void api<string[]>('recent-supply').then(setRecentSupply).catch(() => {});
   }, [studioPage]);
   const [theme, setTheme] = useState<Theme>(initial.theme);
+  const [appearance, setAppearance] = useState(readAppearance);
+  const systemDark = useMedia('(prefers-color-scheme: dark)');
+  const resolvedTheme = theme === 'system' ? systemDark ? 'dark' : 'light' : theme;
   const [modal, setModal] = useState<Modal>();
   const [busy, setBusy] = useState(false);
   const locked = useRef(false);
@@ -155,7 +161,11 @@ function Studio({ initial }: { initial: Initial }) {
     return rank(a[0]) - rank(b[0]);
   });
 
-  useEffect(() => { document.documentElement.dataset.theme = theme; }, [theme]);
+  useEffect(() => { setResolvedTheme(theme, systemDark); }, [theme, systemDark]);
+  useEffect(() => {
+    Object.assign(document.documentElement.dataset, { text: appearance.text, density: appearance.density, reduce: String(appearance.reduce) });
+    try { localStorage.setItem('counter-appearance', JSON.stringify(appearance)); } catch { /* Apply for this session. */ }
+  }, [appearance]);
 
   useEffect(() => {
     if (previewed.current.record === record && previewed.current.profile === profile && previewed.current.page === pageNumber) return;
@@ -363,11 +373,8 @@ function Studio({ initial }: { initial: Initial }) {
     setPreferences(restored.preferences);
     load(restored.record, restored.saved);
   };
-  const toggleTheme = () => {
-    const next = theme === 'light' ? 'dark' : 'light';
-    setTheme(next);
-    void api('theme', { theme: next }).catch(report);
-  };
+  const changeTheme = (next: Theme) => void run(async () => { await api('theme', { theme: next }); setTheme(next); });
+  const toggleTheme = () => changeTheme(resolvedTheme === 'light' ? 'dark' : 'light');
   const togglePreview = () => setExpanded(current => !current);
 
   useEffect(() => {
@@ -402,25 +409,24 @@ function Studio({ initial }: { initial: Initial }) {
         <span className="ganesha-mark" aria-hidden="true" />
         <div className="brand-text"><strong>{profile.name || 'Business setup required'}</strong></div>
       </div>
-      <nav aria-label="Billing navigation" className="main-nav">
+      <div className="header-end"><nav aria-label="Billing navigation" className="main-nav">
         {nav.map(([target, label]) => (target === path || (target === '/invoice-book' && route))
           ? <span key={target} aria-current="page" className="active-nav">{label}</span>
           : <Button key={target} disabled={busy} onClick={() => openPage(target)}>{label}</Button>)}
       </nav>
       <div className="header-actions">
-        <span className="test-mark">Test mode</span>
-        <IconButton label={theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
-          icon={theme === 'light' ? 'moon' : 'sun'} onClick={toggleTheme} />
+        <IconButton label={resolvedTheme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
+          icon={resolvedTheme === 'light' ? 'moon' : 'sun'} onClick={toggleTheme} />
         <Button kind="tonal" icon="plus" onClick={() => { if (!studioPage) navigate('/'); startNew(); }}
           disabled={busy}>New invoice</Button>
-      </div>
+      </div></div>
     </header>
     {route ? <InvoiceBook route={route} navigate={navigate} openDraft={openBookDraft} deleteDraft={deleteBookDraft} />
       : path === '/products' || path === '/customers' ? <CatalogPage key={path} kind={path === '/products' ? 'products' : 'customers'} navigate={navigate} />
       : path === '/reports' ? <ReportsPage />
-      : path === '/settings' ? <SettingsPage profileName={profile.name} editProfile={() => setModal({ type: 'profile' })}
+      : path === '/settings' ? <SettingsPage profile={profile} editProfile={() => setModal({ type: 'profile' })}
           section={section} restore={restoreVault} preferences={preferences} changePreferences={setPreferences}
-          states={states} theme={theme} toggleTheme={toggleTheme} navigate={navigate} />
+          states={states} theme={theme} changeTheme={changeTheme} appearance={appearance} changeAppearance={setAppearance} navigate={navigate} />
       : <>
     <main ref={workspace} className="workspace" style={{ '--editor-width': split + '%' } as CSSProperties}>
       <Editor record={record} proposedNumber={proposal?.date === record.date ? proposal.number : undefined}
@@ -467,26 +473,44 @@ function Studio({ initial }: { initial: Initial }) {
 
 function App() {
   const [initial, setInitial] = useState<Initial>();
-  const [presented, setPresented] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const [startupReduce] = useState(() => readAppearance().reduce);
+  const reduced = useMedia('(prefers-reduced-motion: reduce)') || startupReduce;
+  const [elapsed, setElapsed] = useState(0);
+  const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState('');
-  const begin = useCallback(() => {
-    setError('');
-    void api<Initial>('initialize').then(data => {
-      document.documentElement.dataset.theme = data.theme;
-      setInitial(data);
-    }).catch(reason => setError(errorMessage(reason)));
-  }, []);
-  useEffect(begin, [begin]);
   useEffect(() => {
-    if (presented) return;
-    const timer = window.setTimeout(() => setPresented(true), 3500);
-    return () => window.clearTimeout(timer);
-  }, [presented]);
-  if (initial && presented) return <Studio initial={initial} />;
+    const controller = new AbortController();
+    const deadline = window.setTimeout(() => { controller.abort(); setError('The local workspace took too long to open. Check that Billing Studio is running and try again.'); }, 15000);
+    setError('');
+    void api<Initial>('initialize', {}, { signal: controller.signal }).then(data => {
+      if (controller.signal.aborted) return;
+      setResolvedTheme(data.theme);
+      setInitial(data);
+    }).catch(reason => { if (!controller.signal.aborted) setError(errorMessage(reason)); })
+      .finally(() => window.clearTimeout(deadline));
+    return () => { controller.abort(); window.clearTimeout(deadline); };
+  }, [attempt]);
+  useEffect(() => {
+    if (reduced) return;
+    const start = performance.now();
+    const timer = window.setInterval(() => {
+      const time = performance.now() - start;
+      setElapsed(time);
+      if (time >= 3500) window.clearInterval(timer);
+    }, 40);
+    return () => window.clearInterval(timer);
+  }, [reduced]);
+  if (initial && (reduced || elapsed >= 3500)) return <Studio initial={initial} />;
+  const subtitle = 'GST Billing Studio';
+  const brand = document.querySelector<HTMLMetaElement>('meta[name="counter-brand"]')?.content;
   return <main className="startup" aria-label="Starting Billing Studio"><span className="ganesha-mark" aria-hidden="true" />
-    <h1>{initial?.profile.name || 'COUNTER-037'}</h1><p>GST Billing Studio</p>
-    {error ? <><p role="alert">{error}</p><Button kind="filled" onClick={begin}>Retry</Button></> :
-      !initial && <md-linear-progress indeterminate aria-label="Opening test workspace" />}
+    <h1>{initial?.profile.name || (brand !== '__COUNTER_BRAND__' && brand) || 'COUNTER-037'}</h1>
+    <div className="startup-status" data-stage={reduced || elapsed >= 1820 ? 'loading' : 'typing'}>
+      {!error && (reduced ? <span role="status">Opening workspace…</span> : elapsed >= 1820
+        ? <md-linear-progress indeterminate aria-label="Opening workspace" />
+        : <span aria-label={subtitle}>{subtitle.slice(0, Math.ceil(elapsed / 1400 * subtitle.length))}</span>)}
+    </div>
+    {error && <><p role="alert">{error}</p><Button kind="filled" onClick={() => setAttempt(value => value + 1)}>Retry</Button></>}
   </main>;
 }
 

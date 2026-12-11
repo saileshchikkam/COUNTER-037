@@ -12,6 +12,7 @@ import '@material/web/radio/radio.js';
 import '@material/web/menu/menu.js';
 import '@material/web/menu/menu-item.js';
 import '@material/web/dialog/dialog.js';
+import '@material/web/switch/switch.js';
 import '@material/web/progress/linear-progress.js';
 import '@material/web/progress/circular-progress.js';
 
@@ -36,6 +37,7 @@ declare global {
       'md-dialog': Tag & RefAttributes<HTMLElementTagNameMap['md-dialog']>;
       'md-linear-progress': Tag;
       'md-circular-progress': Tag;
+      'md-switch': Tag;
     }
   }
 }
@@ -188,7 +190,7 @@ export function Rate({ value, onValue, disabled }: {
 }
 
 export function Dialog({ title, close, children, actions, size }: {
-  title: string; close: () => void; children: ReactNode; actions?: ReactNode; size?: 'product' | 'customer' | 'document';
+  title: string; close: () => void; children: ReactNode; actions?: ReactNode; size?: 'product' | 'customer' | 'document' | 'profile';
 }) {
   const ref = useRef<HTMLElementTagNameMap['md-dialog']>(null);
   useLayoutEffect(() => {

@@ -17,7 +17,7 @@ export type Draft = RecordBase & { revision: number; edit_index: number; entry: 
 export type Issued = RecordBase & { number: string; result: Result; profile: Profile; document: { status: string } };
 export type Invoice = Draft | Issued;
 export type Preview = { page: number; pages: number; image: string; result: Result; address_warning?: string | null };
-export type Theme = 'light' | 'dark';
+export type Theme = 'light' | 'dark' | 'system';
 export type Initial = { profile: Profile; states: Record<string, string>; record: Invoice; theme: Theme; preview: Preview; saved: boolean;
   preferences: { supply: string; auto_pdf: boolean; start_number: number } };
 export const emptyEntry: Entry = { description: '', hsn: '', rate: null, quantity: '', unit: '', list_price: '', price: '' };
