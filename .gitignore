@@ -41,3 +41,7 @@ Invoice PDFs/
 Excel Reports/
 Backup Archives/
 Recovery Copies/
+*.exe
+*.dll
+*.msi
+desktop.lock

@@ -251,9 +251,9 @@ def workbook_folder(documents, store, data):
     scope = data.get('scope')
     first, last, title = report_window(store, data)
     if scope in ('daily', 'invoice'):
-        return documents.invoice_folder(first.isoformat(), day=True, create=True)
+        return documents.calendar_folder(first.isoformat(), 'Sales Excel Sheets', day=True, create=True)
     if first.strftime('%Y-%m') == last.strftime('%Y-%m'):
-        return documents.invoice_folder(first.isoformat(), create=True)
+        return documents.calendar_folder(first.isoformat(), 'Sales Excel Sheets', create=True)
     if 'Annual' in title:
         return documents.folder('Excel Reports', str(first.year), create=True)
     if 'Financial Year' in title:

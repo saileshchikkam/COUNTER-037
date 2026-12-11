@@ -27,15 +27,23 @@ class Documents:
         return target
 
     def ensure(self):
-        for folder in ('Invoice PDFs', 'Excel Reports', 'Backup Archives', 'Recovery Copies'):
+        for folder in ('Documents', 'Excel Reports', 'Backup Archives', 'Recovery Copies'):
             self.folder(folder, create=True)
 
-    def invoice_folder(self, value, *, day=False, create=False):
+    def calendar_folder(self, value, category=None, *, day=False, create=False):
         issued = date.fromisoformat(value)
-        parts = ('Invoice PDFs', str(issued.year), f'{issued.month:02d} - {month_name[issued.month]}')
+        parts = ('Documents', str(issued.year), f'{issued.month:02d} - {month_name[issued.month]}')
+        if create:
+            for name in ('Invoice PDFs', 'Sales Excel Sheets'):
+                self.folder(*parts, name, create=True)
+        if category:
+            parts += (category,)
         return self.folder(*parts, *((f'{issued.day:02d}',) if day else ()), create=create)
 
-    def pdf_path(self, invoice, *, create=False, include_name=False):
+    def invoice_folder(self, value, *, day=False, create=False):
+        return self.calendar_folder(value, 'Invoice PDFs', day=day, create=create)
+
+    def pdf_path(self, invoice, *, create=False, include_name=False, legacy=False):
         number = invoice['number']
         require(re.fullmatch(r'[A-Z0-9/-]{1,32}', number), 'The invoice identifier cannot be used in the archive.')
         name = unicodedata.normalize('NFC', invoice.get('party', {}).get('name', '')) if include_name else ''
@@ -43,9 +51,40 @@ class Documents:
         name = ''.join(c for c in name if unicodedata.category(c) != 'Cf')
         name = ' '.join(name.split())[:56].strip(' .')
         suffix = f' - {name}' if name else ''
-        path = self.invoice_folder(invoice['date'], day=True, create=create) / f"Invoice-{number.replace('/', '_')}{suffix}.pdf"
+        if legacy:
+            issued = date.fromisoformat(invoice['date'])
+            folder = self.folder('Invoice PDFs', str(issued.year), f'{issued.month:02d} - {month_name[issued.month]}', f'{issued.day:02d}')
+        else:
+            folder = self.invoice_folder(invoice['date'], day=True, create=create)
+        path = folder / f"Invoice-{number.replace('/', '_')}{suffix}.pdf"
         require(path.resolve() == path, 'The readable PDF path is redirected.')
         return path
+
+    def pdf_files(self, *, legacy=False):
+        root = self.root / ('Invoice PDFs' if legacy else 'Documents')
+        pattern = '*/*/*/Invoice-*.pdf' if legacy else '*/*/Invoice PDFs/*/Invoice-*.pdf'
+        return (path for path in root.glob(pattern) if path.is_file())
+
+    def migrate_workbooks(self):
+        """Copy legacy calendar exports to their saved report period; retain every source."""
+        root = self.root / 'Invoice PDFs'
+        checked = conflicts = 0
+        for source in root.glob('*/*/**/*.xlsx'):
+            try:
+                parts = source.relative_to(root).parts
+                require(len(parts) in (3, 4) and source.resolve() == source, 'Invalid legacy workbook path.')
+                year, month = parts[:2]
+                day = parts[2] if len(parts) == 4 else '01'
+                value = date.fromisoformat(f'{year}-{month[:2]}-{day}')
+                require(month == f'{value.month:02d} - {month_name[value.month]}', 'Invalid legacy workbook month.')
+                folder = self.calendar_folder(value.isoformat(), 'Sales Excel Sheets', day=len(parts) == 4, create=True)
+                content = source.read_bytes()
+                # The same collision path is reused on subsequent runs.
+                self.excel(source.name, content, folder)
+                checked += 1
+            except (OSError, ValueError, RuntimeError):
+                conflicts += 1
+        return checked, conflicts
 
     def pdf(self, invoice, source, *, include_name=True):
         checksum = invoice['document']['checksum']
@@ -66,7 +105,9 @@ class Documents:
         path = folder / filename
         require(path.resolve() == path, 'The Excel report path is redirected.')
         if path.exists() and file_hash(path) != checksum:
-            path = path.with_stem(f'{path.stem}-{checksum[:12]}')
+            candidate = path.with_stem(f'{path.stem}-{checksum[:12]}')
+            path = (path.with_stem(f'{path.stem}-{checksum}')
+                    if candidate.exists() and file_hash(candidate) != checksum else candidate)
         self.copy(path, checksum, lambda output: output.write(data))
         return path
 

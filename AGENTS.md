@@ -1,6 +1,6 @@
 # COUNTER-037 engineering guide
 
-Billing Studio is an offline-first GST billing application. V0.8D refines daily entry and readable document filing.
+Billing Studio is an offline-first GST billing application. V0.9 adds a private Windows release candidate and separates calendar PDFs from Excel workbooks.
 
 ## Workspace and delivery
 
@@ -8,7 +8,7 @@ Billing Studio is an offline-first GST billing application. V0.8D refines daily 
 - Synchronize safe source with `saileshchikkam/COUNTER-037` on a development branch. Owner approval is required before merging into stable `main`. Keep history intact.
 - Before staging or pushing, check the index and diff for private renderer modules, invoice masters, business or customer data, SQLite databases, backups, generated PDFs and spreadsheets, logs, dependencies and secrets. Keep them outside Git. Use synthetic data for tests and demonstrations.
 - Work browser-first at [http://localhost:3037/](http://localhost:3037/). Use the existing Codex Run action. For runtime changes, rebuild or restart as needed, verify the browser, and leave the healthy loopback server running.
-- Defer production deployment, packaging, and physical printing until owner approval. Keep the web bridge loopback-only and preserve its test marker and TST series guards.
+- Keep the Windows release candidate private. Production issuance and public distribution require owner approval. Preserve the test marker and TST series guards. Keep the desktop backend bound to loopback on an assigned port with per-launch request authentication. Keep development on port 3037.
 
 ## Product and financial contracts
 
@@ -22,12 +22,14 @@ Billing Studio is an offline-first GST billing application. V0.8D refines daily 
 - Keep draft preview and PDF generation on the shared document model. View and export issued invoices from the checksum-verified archive. Recover missing originals from a matching verified copy when available. Regeneration requires the supported historical renderer. Preserve damaged bytes for investigation.
 - Keep the canonical PDF archive beside its private database. Publish readable copies from checksum-verified originals into the per-user local document directory. Exclude every generated document, database and backup from Git.
 - Use the immutable invoice date for readable PDF filing. Keep optional customer names confined to private readable copies. Save a verified XLSX copy by its reporting scope before sending the same bytes to the browser.
+- Keep both `Invoice PDFs` and `Sales Excel Sheets` inside each month under `Documents`. Retain legacy copies while verifying migrations. Keep multi-month reports in `Excel Reports` and protect original checksums and all invoice identifiers during recovery.
+- Keep binaries and business data in separate directories. Before replacing a compatible installed version, verify a recovery backup. Uninstall must preserve the chosen data location and its contents. If a configured store is missing, stop and use verified recovery.
 - Invoice Book, Reports and XLSX must use saved snapshots. A rate filter selects whole invoices in the register and only the matching rate bucket on rate sheets. Exclude drafts and voids from issued sales.
 - Keep Data Vault on SQLite's backup API with checksum verification, recovery snapshots, and sequence protections. Test restoration and destructive operations only in disposable fixtures. Take a verified local backup before working on persistence or recovery.
 
 ## Verification and records
 
-- Use focused checks for routine changes and the full suite at a release checkpoint. Exercise real SQLite, PDF, or XLSX paths when changing those workflows.
+- Use focused checks matching the requested release scope. Exercise real SQLite, PDF or XLSX paths when changing those workflows. For Windows delivery, verify the actual packaged executable and record the installer hash and signature status.
 - Keep the pinned runtime outside the checkout. Follow the private build and recovery procedure in the engineering notes when rebuilding or moving a workspace.
 - Update [engineering notes](docs/engineering.md) when architecture, paths, or operating procedures change. Record milestone changes in [development history](docs/development-history.md). Keep release evidence and pending checks under [docs/audits](docs/audits).
 - Use PASS, FAIL, BLOCKED and NOT RUN precisely. Keep backend, browser, document-reader and native desktop checks distinct. Never treat synthetic evidence as production approval.

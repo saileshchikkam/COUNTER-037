@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from html import escape
 import json
 import os
+from hmac import compare_digest
 from mimetypes import guess_type
 from pathlib import Path
 from time import monotonic
@@ -45,6 +46,7 @@ TEST_SERIES = 'TST'
 TEST_SETTING = 'phase_01b_test_data'
 ADDRESS_WARNING = 'The recipient address exceeds the approved invoice area. Shorten it or remove extra line breaks before issuing or exporting.'
 MAX_BODY = 800_000
+DEFAULT_APPEARANCE = {'text': 'default', 'density': 'comfortable', 'reduce': False}
 
 
 def party_address_fits(value):
@@ -116,9 +118,10 @@ def open_test_store(root, *, seed_private=True):
 
 
 class Billing:
-    def __init__(self, store):
+    def __init__(self, store, document_root=None):
         self.store = store
-        folder = (APP_DATA / 'COUNTER-037 Data' if store.root in ((APP_DATA / 'browser-dev').resolve(),
+        self.installed = document_root is not None
+        folder = document_root or (APP_DATA / 'COUNTER-037 Data' if store.root in ((APP_DATA / 'browser-dev').resolve(),
                   (PRIVATE / 'browser-dev').resolve()) else store.root.parent / f'{store.root.name} Documents')
         self.documents = Documents(folder)
         self.backups = folder / 'Backup Archives'
@@ -130,17 +133,47 @@ class Billing:
         self.folder_error = ''
         try:
             self.documents.ensure()
+            self.migrate_readable()
         except (OSError, BillingError):
             self.folder_error = 'The local document folders could not be created. Check access and retry.'
+
+    def migrate_readable(self):
+        legacy = set(self.documents.pdf_files(legacy=True))
+        pdfs = 0
+        names = self.store.setting('readable_customer_names', True)
+        if legacy:
+            for key, *_ in self.store.recent_invoices():
+                invoice = self.store.invoice(key)
+                checksum = invoice['document']['checksum']
+                if not checksum:
+                    continue
+                for named in (False, True):
+                    try:
+                        source = self.documents.pdf_path(invoice, include_name=named, legacy=True)
+                        if source in legacy and file_hash(source) == checksum:
+                            path = self.documents.pdf_path(invoice, create=True, include_name=named and names)
+                            with source.open('rb') as stream:
+                                self.documents.copy(path, checksum, lambda output: shutil.copyfileobj(stream, output))
+                            legacy.remove(source)
+                            pdfs += 1
+                    except (OSError, BillingError):
+                        continue
+        workbooks, conflicts = self.documents.migrate_workbooks()
+        if legacy or conflicts:
+            self.folder_error = 'Some legacy documents could not be verified or matched. Their original copies were retained.'
+        return pdfs, workbooks, len(legacy) + conflicts
 
     def initialize(self):
         active = self.store.setting('active_draft')
         issued = self.store.setting('active_invoice')
         loaded = self.store.get_draft(active) or self.store.invoice(issued)
         record = loaded or self.new()
-        return {'profile': self.store.profile(), 'states': STATES, 'theme': self.store.setting('web_theme', 'light'),
-                'record': wire_record(record), 'saved': loaded is not None,
-                'preview': self.preview({'record': record, 'page': 0}), 'preferences': self.preferences()}
+        initial = {'profile': self.store.profile(), 'states': STATES, 'theme': self.store.setting('web_theme', 'light'),
+                   'record': wire_record(record), 'saved': loaded is not None,
+                   'preview': self.preview({'record': record, 'page': 0}), 'preferences': self.preferences()}
+        if self.installed:
+            initial['appearance'] = self.store.setting('desktop_appearance', DEFAULT_APPEARANCE)
+        return initial
 
     def new(self):
         return new_draft(self.preferences()['supply'] or self.store.profile()['state'])
@@ -164,7 +197,8 @@ class Billing:
     def archive(self, invoice, *, recover=True):
         existing = self.store.archived_document(invoice)
         if not existing and invoice['document']['status'] == 'ready':
-            readable = [self.documents.pdf_path(invoice, include_name=named) for named in (False, True)]
+            readable = [self.documents.pdf_path(invoice, include_name=named, legacy=legacy)
+                        for legacy in (False, True) for named in (False, True)]
             copies = [path for path in readable if path.is_file()]
             if copies:
                 verified = next((path for path in copies if file_hash(path) == invoice['document']['checksum']), None)
@@ -194,15 +228,20 @@ class Billing:
 
     def vault_status(self):
         status = self.vault.status()
-        pdf, excel = (self.documents.root / name for name in ('Invoice PDFs', 'Excel Reports'))
+        pdf, excel = (self.documents.root / name for name in ('Documents', 'Excel Reports'))
         def counts(folder, pattern):
             files = [path for path in folder.glob(pattern) if path.resolve() == path and path.is_file()]
             timestamps = [path.stat().st_mtime for path in files]
             return len(files), datetime.fromtimestamp(max(timestamps), timezone.utc).isoformat() if timestamps else ''
-        pdf_count, last_pdf = counts(pdf, '*/*/*/Invoice-*.pdf')
-        excel_count, last_excel = counts(self.documents.root, '**/*.xlsx')
+        pdf_count, last_pdf = counts(pdf, '*/*/Invoice PDFs/*/Invoice-*.pdf')
+        excel_counts = (counts(pdf, '*/*/Sales Excel Sheets/**/*.xlsx'), counts(excel, '**/*.xlsx'))
+        excel_count = sum(count for count, _ in excel_counts)
+        last_excel = max(stamp for _, stamp in excel_counts)
+        periods = {row[0] for row in self.store.db.execute('SELECT DISTINCT substr(issue_date,1,7) FROM invoices')}
+        periods.update(f'{path.parent.name}-{path.name[:2]}' for path in pdf.glob('[0-9][0-9][0-9][0-9]/[0-9][0-9] - *')
+                       if path.is_dir() and path.resolve() == path)
         return {**status, 'pdf_path': str(pdf), 'excel_path': str(excel),
-                'periods': [row[0] for row in self.store.db.execute('SELECT DISTINCT substr(issue_date,1,7) FROM invoices ORDER BY 1 DESC')],
+                'periods': sorted(periods, reverse=True),
                 'pdf_count': pdf_count, 'excel_count': excel_count,
                 'last_pdf': last_pdf, 'last_excel': last_excel,
                 'archive_error': next(iter(self.archive_errors.values()), self.folder_error),
@@ -231,15 +270,15 @@ class Billing:
         elif kind == 'period':
             value = data.get('period', '')
             require(isinstance(value, str) and re.fullmatch(r'\d{4}(?:-\d{2})?', value), 'Select an archive year or month.')
-            path = (self.documents.invoice_folder(value + '-01') if len(value) == 7
-                    else self.documents.folder('Invoice PDFs', value))
+            path = (self.documents.calendar_folder(value + '-01') if len(value) == 7
+                    else self.documents.folder('Documents', value))
             require(path.is_dir(), 'This invoice archive folder is unavailable.')
         elif kind == 'secondary':
             path = self.vault.secondary()
             require(path and path.parent.is_dir(), 'Connect the secondary destination first.')
             require(path.is_dir(), 'Create a verified secondary backup first.')
         else:
-            folders = {'pdf': 'Invoice PDFs', 'excel': 'Excel Reports', 'primary': 'Backup Archives'}
+            folders = {'pdf': 'Documents', 'excel': 'Excel Reports', 'primary': 'Backup Archives'}
             require(kind in folders, 'Choose a folder from Data Vault.')
             path = self.documents.folder(folders[kind], create=True)
         require(path.resolve() == path and not str(path).startswith(('\\\\', '//')), 'The local folder is redirected or unavailable.')
@@ -274,7 +313,7 @@ class Billing:
         if not self.store.invoice(record['id']):
             require(party_address_fits(party_data(record['party'])['address']), ADDRESS_WARNING)
             if not self.store.db.execute('SELECT 1 FROM invoices LIMIT 1').fetchone():
-                require(not any((self.documents.root / 'Invoice PDFs').glob('*/*/*/Invoice-*.pdf')),
+                require(not any(self.documents.pdf_files()) and not any(self.documents.pdf_files(legacy=True)),
                         'Readable invoices survive without invoice records. Restore and reconcile numbering before issuing.')
         invoice = self.store.finalize(record, saved_revision=record.get('saved_revision'))
         try:
@@ -402,6 +441,7 @@ class Billing:
                 try:
                     self.documents.ensure()
                     self.folder_error = ''
+                    self.migrate_readable()
                 except (OSError, BillingError):
                     self.folder_error = 'The local document folders could not be created. Check access and retry.'
                 self.archive_queue.clear()
@@ -482,6 +522,12 @@ class Billing:
                 require(data['theme'] in ('light', 'dark', 'system'), 'Unknown theme.')
                 store.set_setting('web_theme', data['theme'])
                 return {}
+            case 'appearance':
+                require(self.installed and data.keys() == DEFAULT_APPEARANCE.keys() and
+                        data['text'] in ('small', 'default', 'large') and data['density'] in ('compact', 'comfortable') and
+                        type(data['reduce']) is bool, 'Choose valid desktop appearance settings.')
+                store.set_setting('desktop_appearance', data)
+                return data
             case 'validate':
                 require(party_address_fits(party_data(data['party'])['address']), ADDRESS_WARNING)
                 return wire_result(final_values(data, store.profile())[2])
@@ -501,10 +547,11 @@ class Billing:
                 with closing(sqlite3.connect(uri, uri=True)) as copy:
                     format_column = ('coalesce(display_number,number)' if copy.execute('PRAGMA user_version').fetchone()[0] >= 3
                                      else 'number')
-                    known = {self.documents.pdf_path(dict(number=number, date=issued, party=json.loads(party)), include_name=named)
+                    known = {self.documents.pdf_path(dict(number=number, date=issued, party=json.loads(party)),
+                                                     include_name=named, legacy=legacy)
                              for number, issued, party in copy.execute(f'SELECT {format_column},issue_date,party FROM invoices')
-                             for named in (False, True)}
-                require(set((self.documents.root / 'Invoice PDFs').glob('*/*/*/Invoice-*.pdf')) <= known,
+                             for named in (False, True) for legacy in (False, True)}
+                require(set(self.documents.pdf_files()) | set(self.documents.pdf_files(legacy=True)) <= known,
                         'This backup omits readable invoices. Reconcile the later documents before restoring.')
                 if known and not store.recent_invoices():
                     require(data.get('confirmed_latest') is True,
@@ -532,6 +579,11 @@ class Handler(BaseHTTPRequestHandler):
         port = self.server.server_port
         return host if host in (f'localhost:{port}', f'127.0.0.1:{port}') else None
 
+    def authorized(self):
+        token = getattr(self.server, 'desktop_token', None)
+        return bool(self.local_host and (token is None or compare_digest(
+            token, self.headers.get('X-Counter-Desktop', '').encode('latin-1'))))
+
     def reply(self, status, body, content_type, *, filename=None):
         self.send_response(status)
         self.send_header('Content-Type', content_type)
@@ -554,7 +606,7 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(status, json.dumps(data, ensure_ascii=False).encode('utf-8'), 'application/json; charset=utf-8')
 
     def do_GET(self):
-        if self.local_host is None:
+        if not self.authorized():
             self.reply_json(403, {'error': 'Use the local Billing Studio address.'})
             return
         if self.path in ('/', '/products', '/customers', '/reports', '/data-vault', '/settings') or re.fullmatch(r'/invoice-book(?:/\d{4}(?:/\d{2})?)?/?', self.path):
@@ -576,7 +628,7 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200, body, content_type or 'application/octet-stream')
 
     def do_POST(self):
-        if (self.local_host is None or
+        if (not self.authorized() or
                 self.headers.get('Origin') != f'http://{self.local_host}' or
                 self.headers.get('X-Counter-037') != 'billing' or
                 self.headers.get_content_type() != 'application/json'):
@@ -619,22 +671,47 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class LocalServer(HTTPServer):
+    desktop_token = None
+    desktop_channel = None
+
     def service_actions(self):
+        if self.desktop_channel is not None and not self.desktop_channel.waitForReadyRead(1):
+            from PySide6.QtNetwork import QLocalSocket
+            if self.desktop_channel.state() != QLocalSocket.LocalSocketState.ConnectedState:
+                raise KeyboardInterrupt
+        self.maintain()
+
+    def maintain(self):
         self.billing.vault.tick()
         self.billing.retry_archives()
 
 
-def serve(port, root):
+def serve(port, root, *, desktop=None):
     app = QGuiApplication([sys.argv[0]])
     load_fonts(app)
+    if desktop:
+        from PySide6.QtNetwork import QLocalSocket
+        document_root, token, channel_name = desktop
+        channel = QLocalSocket()
+        channel.connectToServer(channel_name)
+        require(channel.waitForConnected(3500), 'Open the local engine through the desktop application.')
     root.mkdir(parents=True, exist_ok=True)
     lock = QLockFile(str(root / 'studio.lock'))
     require(lock.tryLock(0), 'Billing Studio is already using this test directory.')
     try:
-        with closing(open_test_store(root)) as store, LocalServer(('127.0.0.1', port), Handler) as server:
-            server.billing = Billing(store)
+        with LocalServer(('127.0.0.1', port), Handler) as server, closing(
+                open_test_store(root, seed_private=desktop is None)) as store:
+            if desktop:
+                server.desktop_token = token
+                server.desktop_channel = channel
+            server.billing = Billing(store, document_root if desktop else None)
             host = '127.0.0.1' if port == 0 else 'localhost'
-            print(f'http://{host}:{server.server_port}/', flush=True)
+            url = f'http://{host}:{server.server_port}/'
+            if desktop:
+                channel.write(url.encode('ascii'))
+                channel.waitForBytesWritten(3000)
+            else:
+                print(url, flush=True)
             server.serve_forever()
     finally:
         lock.unlock()

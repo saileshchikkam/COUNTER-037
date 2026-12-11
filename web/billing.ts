@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { Appearance } from './appearance';
 
 export type Party = { name: string; mobile: string; gstin: string; address: string };
 export type Profile = { name: string; gstin: string; address: string; phone: string;
@@ -19,7 +20,7 @@ export type Invoice = Draft | Issued;
 export type Preview = { page: number; pages: number; image: string; result: Result; address_warning?: string | null };
 export type Theme = 'light' | 'dark' | 'system';
 export type Initial = { profile: Profile; states: Record<string, string>; record: Invoice; theme: Theme; preview: Preview; saved: boolean;
-  preferences: { supply: string; auto_pdf: boolean; start_number: number } };
+  preferences: { supply: string; auto_pdf: boolean; start_number: number }; appearance?: Appearance };
 export const emptyEntry: Entry = { description: '', hsn: '', rate: null, quantity: '', unit: '', list_price: '', price: '' };
 export const isIssued = (record: Invoice): record is Issued => 'number' in record;
 export const errorMessage = (error: unknown) => error instanceof Error ? error.message : 'The operation could not be completed.';

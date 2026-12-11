@@ -287,11 +287,11 @@ export function VaultPage({ restore, navigate }: { restore: (name: string) => Pr
     {!data ? <ResourceStatus error={resource.error} /> : <>
       {data.error && <p role="alert" className="field-error">{data.error}</p>}
       <div className="vault-panels">
-        <section><h2>Invoice PDF Archive</h2><p>{data.pdf_path}</p>
+        <section><h2>Document Archive</h2><p>{data.pdf_path}</p>
           <p>{data.pdf_count} readable PDFs · Latest copy {timestamp(data.last_pdf)}</p>
           {data.archive_pending > 0 && <p role="status">Checking {data.archive_pending} invoice archives</p>}
           {data.archive_error && <p role="alert" className="field-error">{data.archive_error}</p>}
-          <div className="utility-actions"><Button kind="outlined" onClick={() => open('pdf')}>Open invoice archive</Button>
+          <div className="utility-actions"><Button kind="outlined" onClick={() => open('pdf')}>Open document archive</Button>
             <Button disabled={operation.busy} onClick={() => execute(async () => { await api('vault-archive-retry'); })}>
               Retry invoice archives</Button></div>
           {data.periods.length > 0 && <div className="utility-actions">

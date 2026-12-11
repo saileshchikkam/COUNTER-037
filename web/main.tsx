@@ -121,7 +121,7 @@ function Studio({ initial }: { initial: Initial }) {
     if (studioPage) void api<string[]>('recent-supply').then(setRecentSupply).catch(() => {});
   }, [studioPage]);
   const [theme, setTheme] = useState<Theme>(initial.theme);
-  const [appearance, setAppearance] = useState(readAppearance);
+  const [appearance, setAppearance] = useState(() => initial.appearance ?? readAppearance());
   const systemDark = useMedia('(prefers-color-scheme: dark)');
   const resolvedTheme = theme === 'system' ? systemDark ? 'dark' : 'light' : theme;
   const [modal, setModal] = useState<Modal>();
@@ -164,8 +164,10 @@ function Studio({ initial }: { initial: Initial }) {
   useEffect(() => { setResolvedTheme(theme, systemDark); }, [theme, systemDark]);
   useEffect(() => {
     Object.assign(document.documentElement.dataset, { text: appearance.text, density: appearance.density, reduce: String(appearance.reduce) });
-    try { localStorage.setItem('counter-appearance', JSON.stringify(appearance)); } catch { /* Apply for this session. */ }
-  }, [appearance]);
+    if (!initial.appearance) {
+      try { localStorage.setItem('counter-appearance', JSON.stringify(appearance)); } catch { /* Apply for this session. */ }
+    }
+  }, [appearance, initial.appearance]);
 
   useEffect(() => {
     if (previewed.current.record === record && previewed.current.profile === profile && previewed.current.page === pageNumber) return;
@@ -370,10 +372,15 @@ function Studio({ initial }: { initial: Initial }) {
     const restored = await api<Initial>('restore', { name, confirmed_latest: true });
     setProfile(restored.profile);
     setTheme(restored.theme);
+    if (restored.appearance) setAppearance(restored.appearance);
     setPreferences(restored.preferences);
     load(restored.record, restored.saved);
   };
   const changeTheme = (next: Theme) => void run(async () => { await api('theme', { theme: next }); setTheme(next); });
+  const changeAppearance = (next: Appearance) => {
+    if (initial.appearance) void run(async () => { setAppearance(await api<Appearance>('appearance', next)); });
+    else setAppearance(next);
+  };
   const toggleTheme = () => changeTheme(resolvedTheme === 'light' ? 'dark' : 'light');
   const togglePreview = () => setExpanded(current => !current);
 
@@ -426,7 +433,7 @@ function Studio({ initial }: { initial: Initial }) {
       : path === '/reports' ? <ReportsPage />
       : path === '/settings' ? <SettingsPage profile={profile} editProfile={() => setModal({ type: 'profile' })}
           section={section} restore={restoreVault} preferences={preferences} changePreferences={setPreferences}
-          states={states} theme={theme} changeTheme={changeTheme} appearance={appearance} changeAppearance={setAppearance} navigate={navigate} />
+          states={states} theme={theme} changeTheme={changeTheme} appearance={appearance} changeAppearance={changeAppearance} navigate={navigate} />
       : <>
     <main ref={workspace} className="workspace" style={{ '--editor-width': split + '%' } as CSSProperties}>
       <Editor record={record} proposedNumber={proposal?.date === record.date ? proposal.number : undefined}
@@ -474,7 +481,7 @@ function Studio({ initial }: { initial: Initial }) {
 function App() {
   const [initial, setInitial] = useState<Initial>();
   const [startupReduce] = useState(() => readAppearance().reduce);
-  const reduced = useMedia('(prefers-reduced-motion: reduce)') || startupReduce;
+  const reduced = useMedia('(prefers-reduced-motion: reduce)') || (initial?.appearance?.reduce ?? startupReduce);
   const [elapsed, setElapsed] = useState(0);
   const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState('');

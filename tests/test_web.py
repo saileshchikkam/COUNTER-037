@@ -68,10 +68,11 @@ class WebTests(unittest.TestCase):
         self.server = SimpleNamespace(server_port=3707, billing=self.billing)
         self.store.save_profile(PROFILE)
 
-    def call(self, path, value=None, *, host='127.0.0.1:3707', origin='http://127.0.0.1:3707', method='POST'):
+    def call(self, path, value=None, *, host='127.0.0.1:3707', origin='http://127.0.0.1:3707', method='POST', token=''):
         raw = json.dumps(value if value is not None else {}).encode()
         headers = (f'{method} /{path} HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\n'
                    f'X-Counter-037: billing\r\nContent-Type: application/json\r\n'
+                   f'X-Counter-Desktop: {token}\r\n'
                    f'Content-Length: {len(raw)}\r\nConnection: close\r\n\r\n')
         request = BufferedConnection(headers.encode() + raw)
         Handler(request, ('127.0.0.1', 1), self.server)
@@ -274,7 +275,7 @@ class WebTests(unittest.TestCase):
             self.assertEqual(self.call('api/export', result['record'])[0].status, 422)
         invoice = self.store.invoice(draft['id'])
         readable = self.billing.documents.pdf_path(invoice, include_name=True)
-        self.assertEqual(readable.parts[-4:], ('2026', '12 - December', '10', 'Invoice-TST_26-27_00350 - Example School Sports Club.pdf'))
+        self.assertEqual(readable.parts[-5:], ('2026', '12 - December', 'Invoice PDFs', '10', 'Invoice-TST_26-27_00350 - Example School Sports Club.pdf'))
         self.assertFalse(readable.exists())
         self.api('vault-archive-retry')
         original = self.store.archived_document(invoice)
@@ -291,8 +292,8 @@ class WebTests(unittest.TestCase):
     def test_excel_copy_and_folder_actions_use_fixed_local_paths(self):
         invoice = self.api('finalize', {**self.draft(), 'date': '2026-12-10'})['record']
         download = self.api('book-xlsx', {'scope': 'invoice', 'id': invoice['id'], 'save_copy': True})
-        month = self.billing.documents.invoice_folder('2026-12-10')
-        folder = self.billing.documents.invoice_folder('2026-12-10', day=True)
+        month = self.billing.documents.calendar_folder('2026-12-10', 'Sales Excel Sheets')
+        folder = month / '10'
         report, = folder.glob('*.xlsx')
         self.assertEqual(report.read_bytes(), download)
         for scope, destination, name, filters in (('month', month, '2026-12 - Monthly Sales.xlsx', {}),
@@ -309,7 +310,7 @@ class WebTests(unittest.TestCase):
             self.api('vault-open', {'kind': 'period', 'period': '2026-12'})
             self.assertEqual(launch.call_args.args[0].name, '12 - December')
             self.api('vault-open', {'kind': 'document', 'id': invoice['id']})
-            self.assertEqual(launch.call_args.args[0], folder)
+            self.assertEqual(launch.call_args.args[0], self.billing.documents.invoice_folder('2026-12-10', day=True))
             launch.reset_mock()
             for invalid in ({'kind': 'path', 'path': str(self.root)}, {'kind': 'period', 'period': '../../'}, {'kind': 'secondary'}):
                 self.assertEqual(self.call('api/vault-open', invalid)[0].status, 422)
@@ -319,11 +320,58 @@ class WebTests(unittest.TestCase):
         for period, first, last, folder, filename in (
             ('calendar', '2026-01-01', '2026-12-31', ('Excel Reports', '2026'), '2026 - Annual Sales.xlsx'),
             ('financial', '2026-04-01', '2027-03-31', ('Excel Reports', 'FY 2026-27'), '2026-27 - Financial Year Sales.xlsx'),
-            ('range', '2026-12-02', '2026-12-05', ('Invoice PDFs', '2026', '12 - December'), '2026-12-02 to 2026-12-05 - Sales.xlsx'),
+            ('range', '2026-12-02', '2026-12-05', ('Documents', '2026', '12 - December', 'Sales Excel Sheets'), '2026-12-02 to 2026-12-05 - Sales.xlsx'),
         ):
             result = self.api('book-xlsx', {'year': 2026, 'month': 12, 'scope': 'range', 'report_period': period,
                                           'filters': {'from': first, 'to': last}})
             self.assertEqual(self.billing.documents.folder(*folder).joinpath(filename).read_bytes(), result)
+
+    def test_legacy_calendar_migration_is_verified_repeatable_and_preserves_conflicts(self):
+        issued = self.api('finalize', {**self.draft(), 'date': '2026-12-10'})['record']
+        invoice = self.store.invoice(issued['id'])
+        documents = self.billing.documents
+        new_pdf = documents.pdf_path(invoice, include_name=True)
+        original = self.store.archived_document(invoice)
+        legacy_pdf = documents.pdf_path(invoice, include_name=True, legacy=True)
+        legacy_pdf.parent.mkdir(parents=True)
+        new_pdf.rename(legacy_pdf)
+        workbook = self.api('book-xlsx', {'scope': 'invoice', 'id': issued['id']})
+        month = documents.calendar_folder('2026-12-10', 'Sales Excel Sheets')
+        current, = (month / '10').glob('*.xlsx')
+        legacy_book = legacy_pdf.with_name(current.name)
+        current.rename(legacy_book)
+        current.write_bytes(b'different existing workbook')
+        self.assertEqual(self.billing.migrate_readable(), (1, 1, 0))
+        self.assertEqual(self.billing.migrate_readable(), (1, 1, 0))
+        self.assertEqual(new_pdf.read_bytes(), original.read_bytes())
+        self.assertEqual(legacy_pdf.read_bytes(), original.read_bytes())
+        self.assertEqual(legacy_book.read_bytes(), workbook)
+        self.assertEqual(current.read_bytes(), b'different existing workbook')
+        copy, = current.parent.glob(f'{current.stem}-*.xlsx')
+        self.assertEqual(copy.read_bytes(), workbook)
+        self.assertEqual(len(self.store.recent_invoices()), 1)
+        new_pdf.write_bytes(b'different existing PDF')
+        self.assertEqual(self.billing.migrate_readable(), (0, 1, 1))
+        self.assertEqual(new_pdf.read_bytes(), b'different existing PDF')
+
+    def test_desktop_http_requires_session_on_reads_and_writes(self):
+        self.server.desktop_token = b'fixture-secret'
+        self.assertEqual(self.call('', method='GET')[0].status, 403)
+        self.assertEqual(self.call('api/initialize')[0].status, 403)
+        self.assertEqual(self.call('api/initialize', token='fixture-secret', origin='https://example.invalid')[0].status, 403)
+        self.assertEqual(self.call('api/initialize', token='fixture-secret')[0].status, 200)
+        self.assertEqual(self.call('private/counter.sqlite3', token='fixture-secret', method='GET')[0].status, 404)
+
+    def test_desktop_appearance_survives_a_new_backend(self):
+        value = {'text': 'large', 'density': 'compact', 'reduce': True}
+        self.assertNotIn('appearance', self.api('initialize'))
+        self.assertEqual(self.call('api/appearance', value)[0].status, 422)
+        document_root = self.root.parent / 'Installed documents'
+        self.server.billing = Billing(self.store, document_root)
+        self.assertEqual(self.api('appearance', value), value)
+        self.assertEqual(self.call('api/appearance', {**value, 'reduce': 'yes'})[0].status, 422)
+        with contextlib.closing(open_test_store(self.root, seed_private=False)) as reopened:
+            self.assertEqual(Billing(reopened, document_root).initialize()['appearance'], value)
 
     def test_search_filing_and_privacy_preserve_the_canonical_original(self):
         entry = {**self.draft(), 'date': '2026-12-05', 'party': {**PARTY, 'name': 'Māyā / <Club>'}}
