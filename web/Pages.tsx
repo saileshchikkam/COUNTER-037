@@ -423,7 +423,8 @@ export function SettingsPage({ section, restore, profile, editProfile, activateP
         <dt>Finalize and print</dt><dd><kbd>Ctrl</kbd> + <kbd>P</kbd></dd></dl>
       <h3>Document actions</h3><dl className="shortcuts"><dt>Exit full-screen preview</dt><dd><kbd>Esc</kbd></dd>
         {isDesktop() && <><dt>Toggle application fullscreen</dt><dd><kbd>F11</kbd></dd></>}</dl></section>}
-    {selected === 'about' && <section><h2>About COUNTER-037</h2><p>Version 1.0 RC2 · GST Invoice v1.2</p>
+    {selected === 'about' && <section><h2>About COUNTER-037</h2><span className="product-mark" aria-hidden="true" />
+      <p>GST Billing Studio</p><p>Every bill. Every detail.</p><p>Version 1.0 RC4 · Soft Precision · GST Invoice v1.2</p>
       <p>{isProduction() ? 'Production store.' : 'Local test environment.'} Records and documents are stored on this computer.</p>
       <Button kind="outlined" onClick={() => navigate('/settings#vault')}>View storage and backups</Button></section>}
       </div></div>

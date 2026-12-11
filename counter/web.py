@@ -663,6 +663,8 @@ class Handler(BaseHTTPRequestHandler):
         if name == 'index.html':
             brand = self.server.billing.store.profile()['name'] or 'COUNTER-037'
             body = body.replace(b'__COUNTER_BRAND__', escape(brand, quote=True).encode('utf-8'))
+            mark_style = b'monochrome' if mark_path().name == 'ganesha.svg' else b'receipt'
+            body = body.replace(b'__COUNTER_MARK_STYLE__', mark_style)
             body = body.replace(b'__COUNTER_MODE__', self.server.billing.mode.encode('ascii'))
         self.reply(200, body, content_type or 'application/octet-stream')
 

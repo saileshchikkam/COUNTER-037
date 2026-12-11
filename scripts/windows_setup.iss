@@ -1,11 +1,11 @@
 [Setup]
 AppId={{65138D51-7FE8-4B0B-B369-638530822039}
-AppName=COUNTER-037 Release Candidate
-AppVersion=1.0.0-rc3
-AppVerName=COUNTER-037 1.0.0-rc3
+AppName=COUNTER-037
+AppVersion=1.0.0-rc4
+AppVerName=COUNTER-037 1.0.0-rc4
 AppPublisher=COUNTER-037
 DefaultDirName={autopf}\COUNTER-037 Release Candidate
-DefaultGroupName=COUNTER-037 Release Candidate
+DefaultGroupName=COUNTER-037
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog commandline
 ArchitecturesAllowed=x64compatible
@@ -15,9 +15,9 @@ DisableDirPage=no
 DisableProgramGroupPage=yes
 UninstallDisplayIcon={app}\COUNTER-037.exe
 SetupIconFile={#SetupIcon}
-VersionInfoVersion=1.0.0.3
+VersionInfoVersion=1.0.0.4
 VersionInfoDescription=COUNTER-037 private Windows release candidate
-OutputBaseFilename=COUNTER-037-Setup-v1.0.0-rc3-x64
+OutputBaseFilename=COUNTER-037-Setup-v1.0.0-rc4-x64
 Compression=lzma2/fast
 SolidCompression=yes
 WizardStyle=modern
@@ -32,11 +32,16 @@ Name: desktopicon; Description: "Create a desktop shortcut"; Flags: unchecked
 Source: "{#AppFiles}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\COUNTER-037 Release Candidate"; Filename: "{app}\COUNTER-037.exe"; WorkingDir: "{app}"
-Name: "{autodesktop}\COUNTER-037 Release Candidate"; Filename: "{app}\COUNTER-037.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{group}\COUNTER-037"; Filename: "{app}\COUNTER-037.exe"; WorkingDir: "{app}"; IconFilename: "{app}\_internal\counter-mark.ico"; AppUserModelID: "COUNTER-037.GSTBillingStudio"
+Name: "{autodesktop}\COUNTER-037"; Filename: "{app}\COUNTER-037.exe"; WorkingDir: "{app}"; IconFilename: "{app}\_internal\counter-mark.ico"; AppUserModelID: "COUNTER-037.GSTBillingStudio"; Tasks: desktopicon
+
+[InstallDelete]
+Type: files; Name: "{group}\COUNTER-037 Release Candidate.lnk"
+Type: files; Name: "{autoprograms}\COUNTER-037 Release Candidate\COUNTER-037 Release Candidate.lnk"; Check: LegacyStartMenu
+Type: files; Name: "{autodesktop}\COUNTER-037 Release Candidate.lnk"; Check: LegacyDesktop
 
 [Run]
-Filename: "{app}\COUNTER-037.exe"; Description: "Open COUNTER-037 Release Candidate"; Flags: postinstall nowait skipifsilent runasoriginaluser; Check: StoreReady
+Filename: "{app}\COUNTER-037.exe"; Description: "Open COUNTER-037"; Flags: postinstall nowait skipifsilent runasoriginaluser; Check: StoreReady
 
 [Code]
 const
@@ -51,6 +56,32 @@ var
   SavedDirectory, ProductionDirectory, DefaultDirectory: String;
   DataFolder: String;
   Ready: Boolean;
+
+function PointsToApp(LinkPath: String): Boolean;
+var
+  Shell, Shortcut: Variant;
+begin
+  Result := False;
+  LinkPath := ExpandConstant(LinkPath);
+  if not FileExists(LinkPath) then Exit;
+  try
+    Shell := CreateOleObject('WScript.Shell');
+    Shortcut := Shell.CreateShortcut(LinkPath);
+    Result := CompareText(Shortcut.TargetPath, ExpandConstant('{app}\COUNTER-037.exe')) = 0;
+  except
+    Log('Could not verify the previous shortcut target. The shortcut was retained.');
+  end;
+end;
+
+function LegacyStartMenu: Boolean;
+begin
+  Result := PointsToApp('{autoprograms}\COUNTER-037 Release Candidate\COUNTER-037 Release Candidate.lnk');
+end;
+
+function LegacyDesktop: Boolean;
+begin
+  Result := PointsToApp('{autodesktop}\COUNTER-037 Release Candidate.lnk');
+end;
 
 function StoreReady: Boolean;
 begin
@@ -170,6 +201,14 @@ var
   Status: Integer;
 begin
   Result := '';
+  if not (FileExists(ExpandConstant('{sys}\MSVCP140.dll')) and
+          FileExists(ExpandConstant('{sys}\MSVCP140_1.dll')) and
+          FileExists(ExpandConstant('{sys}\MSVCP140_2.dll')) and
+          FileExists(ExpandConstant('{sys}\VCRUNTIME140.dll')) and
+          FileExists(ExpandConstant('{sys}\VCRUNTIME140_1.dll'))) then begin
+    Result := 'Install the Microsoft Visual C++ v14 Redistributable (x64) from Microsoft, then run Setup again.';
+    Exit;
+  end;
   RequestedMode := Lowercase(ExpandConstant('{param:STOREMODE|}'));
   if (RequestedMode <> '') and (RequestedMode <> 'fresh') and
      (RequestedMode <> 'restore') and (RequestedMode <> 'reconnect') then begin

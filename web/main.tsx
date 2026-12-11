@@ -423,7 +423,7 @@ function Studio({ initial }: { initial: Initial }) {
     </a>
     <header className="app-header chrome">
       <div className="brand">
-        <span className="ganesha-mark" aria-hidden="true" />
+        <span className="product-mark" aria-hidden="true" />
         <div className="brand-text"><strong>{profile.name || 'Business setup required'}</strong></div>
       </div>
       <div className="header-end"><nav aria-label="Billing navigation" className="main-nav">
@@ -543,7 +543,7 @@ function App() {
   if (initial && (reduced || elapsed >= 3500)) return <Studio initial={initial} />;
   const subtitle = 'GST Billing Studio';
   const brand = document.querySelector<HTMLMetaElement>('meta[name="counter-brand"]')?.content;
-  return <main className="startup" aria-label="Starting Billing Studio"><span className="ganesha-mark" aria-hidden="true" />
+  return <main className="startup" aria-label="Starting Billing Studio"><span className="product-mark" aria-hidden="true" />
     <h1>{initial?.profile.name || (brand !== '__COUNTER_BRAND__' && brand) || 'COUNTER-037'}</h1>
     <div className="startup-status" data-stage={reduced || elapsed >= 1820 ? 'loading' : 'typing'}>
       {!error && (reduced ? <span role="status">Opening workspace…</span> : elapsed >= 1820

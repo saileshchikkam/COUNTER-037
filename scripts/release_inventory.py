@@ -40,12 +40,13 @@ def inventory(compiler, node, npm):
             items.append(component(package, version, usage, f'pkg:pypi/{package.lower().replace("_", "-")}@{version}'))
     items.extend(component(*values) for values in (
         ('CPython', platform.python_version(), 'runtime'), ('SQLite', sqlite3.sqlite_version, 'runtime'),
+        ('Qt WebEngine and Qt PDF', '6.140.0', 'runtime'),
         ('Qt', qVersion(), 'runtime'), ('Chromium base', qWebEngineChromiumVersion(), 'runtime'),
         ('Qt WebEngine Chromium security patch level', qWebEngineChromiumSecurityPatchVersion(), 'runtime'),
         ('Inno Setup', compiler, 'build'), ('Node.js', node, 'build'), ('npm', npm, 'build'),
     ))
     return {'bomFormat': 'CycloneDX', 'specVersion': '1.6', 'version': 1,
-            'metadata': {'component': {'type': 'application', 'name': 'COUNTER-037', 'version': '1.0.0-rc2'}},
+            'metadata': {'component': {'type': 'application', 'name': 'COUNTER-037', 'version': '1.0.0-rc4'}},
             'components': items}
 
 

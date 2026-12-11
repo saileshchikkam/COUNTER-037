@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory)][string] $Python,
     [Parameter(Mandatory)][string] $Compiler,
-    [Parameter(Mandatory)][string] $OutputDirectory
+    [Parameter(Mandatory)][string] $OutputDirectory,
+    [Parameter(Mandatory)][string] $QtNoticesDirectory
 )
 
 $ErrorActionPreference = 'Stop'
@@ -20,6 +21,7 @@ try {
     if ($LASTEXITCODE) { throw 'Frontend build failed.' }
     $icon = Join-Path $OutputDirectory 'counter-mark.ico'
     @'
+from pathlib import Path
 import struct, sys
 from PySide6.QtCore import QBuffer, QIODevice, Qt
 from PySide6.QtGui import QGuiApplication, QImage, QPainter
@@ -38,6 +40,8 @@ for size in sizes:
         renderer.render(painter)
     buffer = QBuffer()
     buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+    if size == 256 and not image.save(str(Path(sys.argv[1]).with_suffix('.png')), 'PNG'):
+        raise SystemExit(1)
     if not image.save(buffer, 'PNG'):
         raise SystemExit(1)
     data = bytes(buffer.data())
@@ -55,11 +59,27 @@ with open(sys.argv[1], 'wb') as output:
         --add-data "$Project/dist:dist" --add-data "$Project/counter/assets:counter/assets" --add-data "$icon;." `
         --add-data "$Project/web/counter-mark.svg:web" `
         --add-data "$Project/docs/windows-third-party-notices.md:licenses" --add-data "$Project/web/fonts/GoogleSansFlex-OFL.txt:licenses" `
-        --add-data "$Project/web/fonts/GoogleSansFlex-TRADEMARKS.txt:licenses" --exclude-module tkinter scripts/windows_entry.py
+        --add-data "$Project/web/fonts/GoogleSansFlex-TRADEMARKS.txt:licenses" --exclude-module tkinter --exclude-module PySide6.QtQml --exclude-module PySide6.QtQuick --exclude-module PySide6.QtQuickWidgets --exclude-module PySide6.QtWebEngineQuick scripts/windows_entry.py
     if ($LASTEXITCODE) { throw 'PyInstaller build failed.' }
 
     $app = Join-Path $OutputDirectory 'app\COUNTER-037'
     $notices = Join-Path $app '_internal\licenses'
+    $unusedKeyboard = @(
+        (Join-Path $app '_internal\PySide6\Qt6VirtualKeyboard.dll'),
+        (Join-Path $app '_internal\PySide6\plugins\platforminputcontexts\qtvirtualkeyboardplugin.dll')
+    )
+    foreach ($file in $unusedKeyboard) {
+        if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
+    }
+    # Use the Microsoft-supplied system runtime instead of redistributing app-local DLLs.
+    $systemRuntime = '^(msvcp140(_1|_2)?|vcruntime140(_1)?|ucrtbase|opengl32sw)\.dll$'
+    Get-ChildItem -LiteralPath (Join-Path $app '_internal') -File -Recurse |
+        Where-Object Name -Match $systemRuntime | Remove-Item
+    Get-ChildItem -LiteralPath (Join-Path $Project "docs\licenses") -File | Copy-Item -Destination $notices
+    foreach ($name in 'qtwebengine-6.140.0.spdx.json', 'qtwebengine-chromium-webengine-6.140.0.spdx.json',
+                      'qtpdf-6.140.0.spdx.json', 'qtwebengine-chromium-pdf-6.140.0.spdx.json') {
+        Copy-Item -LiteralPath (Join-Path $QtNoticesDirectory $name) -Destination $notices
+    }
     $modules = & $Python -c 'import pathlib,PySide6; print(pathlib.Path(PySide6.__file__).parents[1])'
     foreach ($package in (Get-ChildItem -LiteralPath $modules -Directory -Filter '*.dist-info' | Where-Object Name -Match '^(pyside6|shiboken6|xlsxwriter)')) {
         $licenseFiles = Get-ChildItem -LiteralPath $package.FullName -File -Recurse | Where-Object Name -Match 'LICENSE|COPYING|NOTICE'
@@ -77,7 +97,7 @@ with open(sys.argv[1], 'wb') as output:
     }
     & $Compiler /Q ("/DAppFiles=$app") ("/DSetupIcon=$icon") ("/O$OutputDirectory") scripts/windows_setup.iss
     if ($LASTEXITCODE) { throw 'Installer compilation failed.' }
-    $installer = Join-Path $OutputDirectory 'COUNTER-037-Setup-v1.0.0-rc3-x64.exe'
+    $installer = Join-Path $OutputDirectory 'COUNTER-037-Setup-v1.0.0-rc4-x64.exe'
     $hash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
     "$hash  $(Split-Path -Leaf $installer)" | Set-Content -LiteralPath (Join-Path $OutputDirectory 'SHA256SUMS.txt') -Encoding ascii
     Get-Item -LiteralPath $installer | Select-Object FullName, Length

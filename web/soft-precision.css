@@ -131,8 +131,8 @@ html, .utility-page, .editor-pane, .paper-viewport, .table-scroll, .book-records
 kbd { font: inherit; border: 1px solid var(--md-sys-color-outline-variant); border-radius: 4px; padding: 2px 5px; }
 
 .startup { grid-template-rows: 76px auto 28px; }
-.startup :is(.ganesha-mark,h1,p,md-linear-progress) { animation: none; }
-.startup .ganesha-mark { opacity: 1; }
+.startup :is(.product-mark,h1,p,md-linear-progress) { animation: none; }
+.startup .product-mark { opacity: 1; }
 .startup-status { display: grid; place-items: center; width: min(200px, 90%); height: 28px; }
 .startup-status md-linear-progress { width: 100%; margin: 0; }
 .studio { animation: workspace-entry 150ms ease-out; }

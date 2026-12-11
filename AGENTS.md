@@ -1,6 +1,6 @@
 # COUNTER-037 engineering guide
 
-Billing Studio is an offline-first GST billing application. V1.0 RC2 adds a standard Windows candidate, explicit calendar filing, native printing and a gated production environment.
+Billing Studio is an offline-first GST billing application. The standard edition uses the approved Receipt mark, GST Billing Studio descriptor and Soft Precision design. Keep personalized artwork local.
 
 ## Workspace and delivery
 
@@ -8,7 +8,7 @@ Billing Studio is an offline-first GST billing application. V1.0 RC2 adds a stan
 - Synchronize safe source with `saileshchikkam/COUNTER-037` on a development branch. Owner approval is required before merging into stable `main`. Keep history intact.
 - Before staging or pushing, check the index and diff for private renderer modules, invoice masters, business or customer data, SQLite databases, backups, generated PDFs and spreadsheets, logs, dependencies and secrets. Keep them outside Git. Use synthetic data for tests and demonstrations.
 - Work browser-first at [http://localhost:3037/](http://localhost:3037/). Use the existing Codex Run action. For runtime changes, rebuild or restart as needed, verify the browser, and leave the healthy loopback server running.
-- Keep the Windows release candidate private. Production issuance and public distribution require owner approval. Preserve the test marker and TST series guards. Keep the desktop backend bound to loopback on an assigned port with per-launch request authentication. Keep development on port 3037.
+- Distribute a Windows prerelease only with owner approval and verified redistribution requirements. Production issuance and stable release require separate approval. Preserve the test marker and TST series guards. Keep the desktop backend bound to loopback on an assigned port with per-launch request authentication. Keep development on port 3037.
 - Keep development, candidate and production registration, database, archive, numbering and backup identities separate. A production approval policy requires owner and accountant sign-off and explicit activation. Never convert a store or restore across environments. Treat the registered owner's store as protected during installer checks.
 
 ## Product and financial contracts

@@ -56,6 +56,7 @@ def main():
             return 1
         return 0
 
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('COUNTER-037.GSTBillingStudio')
     app = QApplication([sys.argv[0]])
     app.setApplicationName('COUNTER-037')
     try:

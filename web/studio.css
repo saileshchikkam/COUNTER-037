@@ -20,9 +20,14 @@ md-dialog {
   --md-dialog-container-color: var(--md-sys-color-surface-container-lowest);
 }
 .startup { display: grid; align-content: center; justify-items: center; gap: 12px; width: min(440px, 90%); min-height: 100dvh; margin: auto; text-align: center; }
-.ganesha-mark { display: block; width: 36px; aspect-ratio: 1; flex: none; background: currentColor; mask: url('/assets/counter-mark.svg') center / contain no-repeat; color: black; }
-[data-theme='dark'] .ganesha-mark { color: white; }
-.startup .ganesha-mark { width: 76px; }
+.product-mark { display: block; width: 36px; aspect-ratio: 1; flex: none; background: url('/assets/counter-mark.svg') center / contain no-repeat; }
+:root:has(meta[name='counter-mark-style'][content='monochrome']) .product-mark {
+  background: currentColor;
+  mask: url('/assets/counter-mark.svg') center / contain no-repeat;
+  color: black;
+}
+:root[data-theme='dark']:has(meta[name='counter-mark-style'][content='monochrome']) .product-mark { color: white; }
+.startup .product-mark { width: 76px; }
 .sr-only, .skip:not(:focus) {
   position: absolute;
   width: 1px;

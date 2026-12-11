@@ -1,35 +1,42 @@
-# COUNTER-037 Billing Studio
+# COUNTER-037
 
-COUNTER-037 is a Windows-first, offline GST billing workspace. React, TypeScript, Vite and Material Web provide the interface. Python, Qt and SQLite handle GST, persistence and invoices. V1.0.0-rc2 is a private, standalone Windows test release. Production issuance remains gated. See the [installation and recovery guide](docs/windows-rc2-guide.md).
+![COUNTER-037 Receipt logo](docs/images/counter-mark.png)
 
-## Run locally
+**GST Billing Studio for Windows**
 
-Use the Codex **Run** action to build and launch, or reuse, [Billing Studio](http://localhost:3037/). The verified Windows development setup uses Python 3.13.2, Node 24, npm 11, the dependencies below and the owner's local `counter/document.py` and `counter/invoice_layout.py` modules. Obtain those private modules from an authorized local copy.
+Every bill. Every detail.
 
-```powershell
-python -m pip install -r requirements.txt
-npm.cmd ci
-npm.cmd run dev
-```
+COUNTER-037 is a local-first workspace for creating invoices, finding past bills, and exporting sales records. The Soft Precision interface keeps the editor, A4 preview, and billing actions on one screen. Version **1.0.0-rc4** is a Windows x64 testing candidate. Use synthetic records.
 
-The foreground command uses the local app-data test store on port 3037. Use Ctrl+C to stop that foreground process. The Codex Run action uses a detached server and checks readiness. The private installer bundles the standalone desktop app and uses a separate test store.
+## Key features
 
-## Billing workflow
+- Create and reopen drafts, reuse customers and products, and look up issued bills in Invoice Book.
+- Preview, export, and print the original invoice. The candidate supports GST-inclusive 5% and 18% calculation and selects the applicable domestic tax split.
+- Export Excel sales reports and use Data Vault to verify backups and recover records. PDF and Excel files are grouped by year and month, with date folders for individual invoices and daily reports.
 
-1. Open **Settings** to check the supplier, default place of supply and PDF preferences.
-2. In Billing Studio, enter the date, buyer details and place of supply. Use suggestions or enter information manually. The GST type must agree with the ordinary domestic place-of-supply rules handled by the app.
-3. Choose 5% or 18% GST and enter the GST-inclusive selling price. **Use list price** explicitly copies the separate list price.
-4. Add products, review the A4 preview and Billing Bar, and save the draft. Ctrl+S saves and Ctrl+Enter adds or updates a product.
-5. Use **Finalize and Print** to issue a TST invoice and archive its marked PDF. Use **Invoice Book** to find records, open archived documents and export XLSX reports.
+## Screenshots
 
-Products and Customers provide local catalogs and suggestions. Reports summarizes issued sales. **Settings → Data Vault** manages the document archive, backups and verified restore. Test printing uses a printable PDF.
+Both views use synthetic records.
 
-## Development and evidence
+![Billing Studio in light mode](docs/images/billing-studio-light.png)
 
-- [Engineering notes](docs/engineering.md) cover architecture, financial contracts, environment setup, data, recovery and verification.
-- [Development history](docs/development-history.md) records milestones, branch policy and known limits.
-- [V0.9 release-candidate audit](docs/audits/V0.9-WINDOWS-RELEASE-CANDIDATE.md) records installation, migration, integrity and owner verification.
-- [V1.0 final acceptance audit](docs/audits/V1.0-FINAL-ACCEPTANCE-AUDIT.md) covers tested behavior, the recorded security findings and remaining release gates.
-- [V0.6 acceptance audit](docs/audits/V0.6-ACCEPTANCE-AUDIT.md) links to the results, defect register and GST diagnostic.
+![Billing Studio in dark mode](docs/images/billing-studio-dark.png)
 
-Private business and test data, renderers, invoice masters, documents, generated evidence and backups stay outside Git.
+## Install on Windows
+
+1. Open [GitHub Releases](https://github.com/saileshchikkam/COUNTER-037/releases) and select Windows RC4 when available.
+2. Compare the installer SHA-256 with the published checksum. The candidate is unsigned. Keep Windows trust protections enabled.
+3. Run Setup on Windows 10 22H2 or Windows 11 x64. Select **Fresh installation**, **Reconnect existing business data**, or **Restore from backup**. Choose an application folder and a separate data folder.
+4. Open **COUNTER-037** from the Start menu. See the [installation and recovery guide](docs/windows-rc4-guide.md).
+
+## Local files and security
+
+The bundled backend listens on loopback and requires a per-launch session token. Development and the installed candidate use separate local stores. Uninstall retains the data folder and its backups. Use Data Vault to keep a verified copy on a separate device.
+
+A Windows user with access to the data folder can read its contents. Use Windows account permissions and drive encryption to protect it. Production issuance requires separate approval. See the [release limitations](docs/audits/V1.0-RELEASE-BLOCKERS.md) and [third-party notices](docs/windows-third-party-notices.md).
+
+## Technology
+
+React, TypeScript, Vite and Material Web provide the interface. Python, SQLite, PySide6 and Qt WebEngine provide the desktop runtime. Qt renders PDFs, XlsxWriter creates reports, PyInstaller bundles the app, and Inno Setup installs it. See the [engineering notes](docs/engineering.md) for development setup.
+
+Windows requires the current [Microsoft Visual C++ v14 Redistributable (x64)](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). It is installed separately from Microsoft. Setup checks for the Windows runtime before installing.

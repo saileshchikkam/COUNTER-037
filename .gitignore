@@ -45,3 +45,7 @@ Recovery Copies/
 *.dll
 *.msi
 desktop.lock
+/web/ganesha.svg
+!/docs/images/counter-mark.png
+!/docs/images/billing-studio-light.png
+!/docs/images/billing-studio-dark.png

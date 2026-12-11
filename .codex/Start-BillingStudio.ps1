@@ -12,7 +12,7 @@ $stderr = Join-Path $workspace 'private/billing-studio-dev-error.log'
 
 function Test-Preview {
     $page = curl.exe --fail --silent --max-time 2 $previewUrl
-    return ($LASTEXITCODE -eq 0 -and ($page -join "`n") -match '<title>COUNTER-037 \| Billing Studio</title>')
+    return ($LASTEXITCODE -eq 0 -and ($page -join "`n") -match '<title>COUNTER-037 \| (GST )?Billing Studio</title>')
 }
 
 Push-Location -LiteralPath $workspace
