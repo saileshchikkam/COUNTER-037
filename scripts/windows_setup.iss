@@ -1,8 +1,8 @@
 [Setup]
 AppId={{65138D51-7FE8-4B0B-B369-638530822039}
 AppName=COUNTER-037 Release Candidate
-AppVersion=1.0.0-rc2
-AppVerName=COUNTER-037 1.0.0-rc2
+AppVersion=1.0.0-rc3
+AppVerName=COUNTER-037 1.0.0-rc3
 AppPublisher=COUNTER-037
 DefaultDirName={autopf}\COUNTER-037 Release Candidate
 DefaultGroupName=COUNTER-037 Release Candidate
@@ -15,9 +15,9 @@ DisableDirPage=no
 DisableProgramGroupPage=yes
 UninstallDisplayIcon={app}\COUNTER-037.exe
 SetupIconFile={#SetupIcon}
-VersionInfoVersion=1.0.0.2
+VersionInfoVersion=1.0.0.3
 VersionInfoDescription=COUNTER-037 private Windows release candidate
-OutputBaseFilename=COUNTER-037-Setup-v1.0.0-rc2-x64
+OutputBaseFilename=COUNTER-037-Setup-v1.0.0-rc3-x64
 Compression=lzma2/fast
 SolidCompression=yes
 WizardStyle=modern
@@ -41,11 +41,15 @@ Filename: "{app}\COUNTER-037.exe"; Description: "Open COUNTER-037 Release Candid
 [Code]
 const
   StoreKey = 'Software\COUNTER-037\ReleaseCandidate';
-  UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{65138D51-7FE8-4B0B-B369-638530822039}_is1';
+  ProductionKey = 'Software\COUNTER-037\Production';
+  Fresh = 0;
+  Reconnect = 1;
+  Restore = 2;
 var
-  DataPage: TInputDirWizardPage;
-  SavedDirectory: String;
-  Configured: Boolean;
+  ModePage: TInputOptionWizardPage;
+  DataPage, BackupPage: TInputDirWizardPage;
+  SavedDirectory, ProductionDirectory, DefaultDirectory: String;
+  DataFolder: String;
   Ready: Boolean;
 
 function StoreReady: Boolean;
@@ -53,52 +57,157 @@ begin
   Result := Ready;
 end;
 
+function Overlap(Left, Right: String): Boolean;
+begin
+  Result := False;
+  if (Left = '') or (Right = '') then Exit;
+  Left := AddBackslash(Lowercase(ExpandFileName(Left)));
+  Right := AddBackslash(Lowercase(ExpandFileName(Right)));
+  Result := (Pos(Left, Right) = 1) or (Pos(Right, Left) = 1);
+end;
+
+function Operation: String;
+begin
+  case ModePage.SelectedValueIndex of
+    Reconnect: Result := 'reconnect';
+    Restore: Result := 'restore';
+  else
+    Result := 'fresh';
+  end;
+end;
+
 procedure InitializeWizard;
 var
-  SelectedDirectory: String;
+  RequestedMode, FolderBase: String;
+  Suffix: Integer;
 begin
-  Configured := RegQueryStringValue(HKCU64, StoreKey, 'DataDirectory', SavedDirectory);
-  DataPage := CreateInputDirPage(wpSelectDir, 'Business data location',
-    'Choose a dedicated local folder for the release-candidate test store.',
-    'Keep the active database on a fixed local drive. Data stays here after uninstall. ' +
-    'Use Data Vault to back up to a separate drive. Production issuance is disabled.', False, '');
+  RegQueryStringValue(HKCU64, StoreKey, 'DataDirectory', SavedDirectory);
+  RegQueryStringValue(HKCU64, ProductionKey, 'DataDirectory', ProductionDirectory);
+  FolderBase := ExpandConstant('{localappdata}\COUNTER-037\Release Candidate Data');
+  DefaultDirectory := FolderBase;
+  Suffix := 1;
+  while DirExists(DefaultDirectory) or FileExists(DefaultDirectory) or
+      Overlap(DefaultDirectory, SavedDirectory) or Overlap(DefaultDirectory, ProductionDirectory) do begin
+    Suffix := Suffix + 1;
+    if Suffix > 100 then begin
+      DefaultDirectory := '';
+      Break;
+    end;
+    DefaultDirectory := FolderBase + ' ' + IntToStr(Suffix);
+  end;
+  ModePage := CreateInputOptionPage(wpSelectDir, 'Installation options',
+    'Choose how to open Billing Studio.',
+    'The release candidate uses test data. Existing data and backups stay in their original folders.',
+    True, False);
+  ModePage.Add('Fresh installation');
+  ModePage.Add('Reconnect existing business data (release candidate)');
+  ModePage.Add('Restore from backup (release candidate)');
+  DataPage := CreateInputDirPage(ModePage.ID, 'Data location', 'Choose the data folder.',
+    'For a fresh installation or a restore, choose a new or empty folder on a fixed local drive.',
+    False, '');
   DataPage.Add('Data folder:');
-  if Configured then begin
-    DataPage.Values[0] := SavedDirectory;
-    DataPage.Edits[0].Enabled := False;
-    DataPage.Buttons[0].Enabled := False;
-    DataPage.SubCaptionLabel.Caption := 'Setup will reconnect the existing test store and verify a recovery backup.';
-  end else begin
-    SelectedDirectory := ExpandConstant('{param:DATADIR|{localappdata}\COUNTER-037\Release Candidate Data}');
-    DataPage.Values[0] := SelectedDirectory;
+  BackupPage := CreateInputDirPage(DataPage.ID, 'Verified backup',
+    'Choose the release-candidate backup folder.',
+    'Select the folder containing manifest.json and counter.sqlite3. Setup restores a separate copy.',
+    False, '');
+  BackupPage.Add('Backup folder:');
+  RequestedMode := Lowercase(ExpandConstant('{param:STOREMODE|}'));
+  ModePage.SelectedValueIndex := Fresh;
+  if (RequestedMode = 'restore') then
+    ModePage.SelectedValueIndex := Restore
+  else if (RequestedMode = 'reconnect') or
+      ((RequestedMode = '') and (SavedDirectory <> '') and
+       FileExists(AddBackslash(SavedDirectory) + 'Store\counter.sqlite3')) then
+    ModePage.SelectedValueIndex := Reconnect;
+  if ModePage.SelectedValueIndex = Reconnect then
+    DataPage.Values[0] := SavedDirectory
+  else
+    DataPage.Values[0] := DefaultDirectory;
+  if ExpandConstant('{param:DATADIR|}') <> '' then
+    DataPage.Values[0] := ExpandConstant('{param:DATADIR|}');
+  BackupPage.Values[0] := ExpandConstant('{param:BACKUPDIR|}');
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+begin
+  Result := True;
+  if (CurPageID = ModePage.ID) and (ExpandConstant('{param:DATADIR|}') = '') then begin
+    if (ModePage.SelectedValueIndex = Reconnect) and (DataPage.Values[0] = DefaultDirectory) then
+      DataPage.Values[0] := SavedDirectory
+    else if (ModePage.SelectedValueIndex <> Reconnect) and
+        ((DataPage.Values[0] = SavedDirectory) or (DataPage.Values[0] = '')) then
+      DataPage.Values[0] := DefaultDirectory;
+  end;
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := (PageID = BackupPage.ID) and (ModePage.SelectedValueIndex <> Restore);
+end;
+
+function DirectoryEmpty(Directory: String): Boolean;
+var
+  FindRec: TFindRec;
+begin
+  Result := True;
+  if FindFirst(AddBackslash(Directory) + '*', FindRec) then begin
+    try
+      repeat
+        if (FindRec.Name <> '.') and (FindRec.Name <> '..') then begin
+          Result := False;
+          Exit;
+        end;
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
   end;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  AppFiles, DataFolder, PreviousApp, Executable: String;
+  AppFiles, Executable, RequestedMode: String;
   Status: Integer;
 begin
   Result := '';
-  AppFiles := AddBackslash(ExpandConstant('{app}'));
-  DataFolder := AddBackslash(ExpandFileName(Trim(DataPage.Values[0])));
-  if (Trim(DataPage.Values[0]) = '') or (Pos('"', DataPage.Values[0]) <> 0) or
-     (Pos(Lowercase(AppFiles), Lowercase(DataFolder)) = 1) or
-     (Pos(Lowercase(DataFolder), Lowercase(AppFiles)) = 1) then begin
-    Result := 'Choose a data folder separate from the installation directory.';
+  RequestedMode := Lowercase(ExpandConstant('{param:STOREMODE|}'));
+  if (RequestedMode <> '') and (RequestedMode <> 'fresh') and
+     (RequestedMode <> 'restore') and (RequestedMode <> 'reconnect') then begin
+    Result := 'Choose Fresh installation, Reconnect existing business data, or Restore from backup.';
     Exit;
   end;
-  if Configured and not FileExists(DataFolder + 'Store\counter.sqlite3') then begin
-    Result := 'The existing test database is missing. Reconnect it or recover a verified backup before reinstalling.';
+  AppFiles := ExpandConstant('{app}');
+  DataFolder := Trim(DataPage.Values[0]);
+  if (DataFolder = '') or (Pos('"', DataFolder) <> 0) or
+     Overlap(AppFiles, DataFolder) or Overlap(AppFiles, SavedDirectory) or
+     Overlap(AppFiles, ProductionDirectory) then begin
+    Result := 'Choose a data folder separate from the installation directory and the registered stores.';
     Exit;
   end;
-  if RegQueryStringValue(HKA64, UninstallKey, 'InstallLocation', PreviousApp) and (PreviousApp <> '') then
-    PreviousApp := AddBackslash(PreviousApp)
-  else
-    PreviousApp := AppFiles;
-  Executable := PreviousApp + 'COUNTER-037.exe';
-  if Configured and FileExists(Executable) then begin
-    if (not ExecAsOriginalUser(Executable, '--prepare-upgrade', PreviousApp, SW_HIDE, ewWaitUntilTerminated, Status)) or
+  DataFolder := RemoveBackslashUnlessRoot(ExpandFileName(DataFolder));
+  if (ModePage.SelectedValueIndex = Reconnect) and
+      not FileExists(AddBackslash(DataFolder) + 'Store\counter.sqlite3') then begin
+    Result := 'That database is missing. Choose a different data folder, Fresh installation, or Restore from backup.';
+    Exit;
+  end;
+  if (ModePage.SelectedValueIndex <> Reconnect) and
+      (Overlap(DataFolder, SavedDirectory) or Overlap(DataFolder, ProductionDirectory) or
+       FileExists(DataFolder) or not DirectoryEmpty(DataFolder)) then begin
+    Result := 'Choose a separate new or empty folder for fresh or restored data.';
+    Exit;
+  end;
+  if (ModePage.SelectedValueIndex = Restore) and
+      ((Trim(BackupPage.Values[0]) = '') or (Pos('"', BackupPage.Values[0]) <> 0) or
+       not FileExists(AddBackslash(BackupPage.Values[0]) + 'manifest.json') or
+       Overlap(AppFiles, BackupPage.Values[0]) or Overlap(DataFolder, BackupPage.Values[0])) then begin
+    Result := 'Select a backup with a manifest in a separate folder.';
+    Exit;
+  end;
+
+  Executable := AddBackslash(AppFiles) + 'COUNTER-037.exe';
+  if (SavedDirectory <> '') and FileExists(AddBackslash(SavedDirectory) + 'Store\counter.sqlite3') and
+      FileExists(Executable) then begin
+    if (not ExecAsOriginalUser(Executable, '--prepare-upgrade', AppFiles, SW_HIDE, ewWaitUntilTerminated, Status)) or
        (Status <> 0) then
       Result := 'Setup could not verify a recovery backup. The existing installation has been left in place.';
   end;
@@ -107,12 +216,21 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Status: Integer;
+  Arguments, ErrorPath: String;
+  Details: AnsiString;
 begin
   if CurStep = ssPostInstall then begin
-    Ready := ExecAsOriginalUser(ExpandConstant('{app}\COUNTER-037.exe'),
-      '--setup-store "' + ExpandFileName(Trim(DataPage.Values[0])) + '"', ExpandConstant('{app}'),
-      SW_HIDE, ewWaitUntilTerminated, Status) and (Status = 0);
-    if not Ready then
-      RaiseException('Store setup failed. Check that the selected data folder is empty or a compatible test store, then rerun Setup. Existing business data was retained.');
+    ErrorPath := ExpandConstant('{tmp}\store-error.txt');
+    Arguments := '--install-data "' + DataFolder + '" --install-mode ' + Operation +
+      ' --install-error "' + ErrorPath + '"';
+    if ModePage.SelectedValueIndex = Restore then
+      Arguments := Arguments + ' --backup-folder "' + RemoveBackslashUnlessRoot(ExpandFileName(Trim(BackupPage.Values[0]))) + '"';
+    Ready := ExecAsOriginalUser(ExpandConstant('{app}\COUNTER-037.exe'), Arguments,
+      ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Status) and (Status = 0);
+    if not Ready then begin
+      if not LoadStringFromFile(ErrorPath, Details) then
+        Details := 'Check the selected data folder and backup permissions.';
+      RaiseException('Store setup failed. The previous data registration has been retained.' + #13#10 + String(Details));
+    end;
   end;
 end;

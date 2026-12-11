@@ -77,7 +77,7 @@ with open(sys.argv[1], 'wb') as output:
     }
     & $Compiler /Q ("/DAppFiles=$app") ("/DSetupIcon=$icon") ("/O$OutputDirectory") scripts/windows_setup.iss
     if ($LASTEXITCODE) { throw 'Installer compilation failed.' }
-    $installer = Join-Path $OutputDirectory 'COUNTER-037-Setup-v1.0.0-rc2-x64.exe'
+    $installer = Join-Path $OutputDirectory 'COUNTER-037-Setup-v1.0.0-rc3-x64.exe'
     $hash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
     "$hash  $(Split-Path -Leaf $installer)" | Set-Content -LiteralPath (Join-Path $OutputDirectory 'SHA256SUMS.txt') -Encoding ascii
     Get-Item -LiteralPath $installer | Select-Object FullName, Length

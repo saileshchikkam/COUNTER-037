@@ -7,9 +7,10 @@ from pathlib import Path
 import sqlite3
 import sys
 
+from PySide6.QtCore import QCoreApplication
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from counter.desktop_store import checked_database, configured_root, prepare_upgrade, register, validate_root
+from counter.desktop_store import checked_database, configured_root, install_candidate, prepare_upgrade, register, validate_root
 from counter.domain import require
 from counter.operating import CANDIDATE, PRODUCTION
 from counter.web import DIST, serve
@@ -23,6 +24,10 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--worker', type=Path)
     mode.add_argument('--setup-store', type=Path)
+    mode.add_argument('--install-data', type=Path)
+    parser.add_argument('--install-mode', choices=('fresh', 'reconnect', 'restore'))
+    parser.add_argument('--backup-folder', type=Path)
+    parser.add_argument('--install-error', type=Path)
     mode.add_argument('--prepare-upgrade', action='store_true')
     parser.add_argument('--production', action='store_true')
     args = parser.parse_args()
@@ -35,6 +40,20 @@ def main():
         require(len(token) == 64 and channel.startswith('COUNTER-037-worker-'),
                 'Open the local engine through the desktop application.')
         serve(0, checked_database(root, environment), desktop=(root, token.encode('ascii'), channel), mode=environment)
+        return 0
+
+    if args.install_data:
+        app = QCoreApplication([sys.argv[0]])
+        try:
+            require(not args.production and args.install_mode and
+                    (args.install_mode == 'restore') == (args.backup_folder is not None),
+                    'Choose a valid release-candidate installation option.')
+            install_candidate(args.install_data, args.install_mode, backup=args.backup_folder)
+        except (OSError, ValueError, sqlite3.Error) as error:
+            if args.install_error:
+                message = str(error) if isinstance(error, ValueError) else 'Check folder permissions and the selected database or backup.'
+                args.install_error.write_text(message, encoding='utf-8')
+            return 1
         return 0
 
     app = QApplication([sys.argv[0]])

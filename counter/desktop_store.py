@@ -6,6 +6,7 @@ from pathlib import Path
 import os
 import sqlite3
 import sys
+from tempfile import TemporaryDirectory
 import winreg
 
 from PySide6.QtCore import QLockFile
@@ -96,4 +97,45 @@ def register(root, mode=CANDIDATE):
             Documents(root).ensure()
     with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, PRODUCTION_KEY if mode == PRODUCTION else KEY,
                            0, winreg.KEY_SET_VALUE | ACCESS) as key:
+        winreg.SetValueEx(key, VALUE, 0, winreg.REG_SZ, str(root))
+
+def install_candidate(root, action, *, backup=None):
+    """Prepare a candidate store and switch the registration only after validation."""
+    validate_root(root, Path(sys.executable).parent)
+    previous = configured_root()
+    production = configured_root(PRODUCTION)
+    for protected in (production, previous if root != previous else None):
+        require(protected is None or (root != protected and root not in protected.parents
+                                      and protected not in root.parents),
+                'Choose a folder separate from the registered data locations.')
+    if action == 'reconnect':
+        prepare_upgrade(root, legacy=root == previous)
+    else:
+        require(root != previous, 'Choose a new folder for a fresh or restored store.')
+        require(not root.exists() or (root.is_dir() and not any(root.iterdir())),
+                'Choose a new or empty data folder.')
+        if action == 'restore':
+            source = backup.resolve()
+            require(root != source and root not in source.parents and source not in root.parents,
+                    'Choose a destination separate from the backup.')
+            Store.validate_backup(source)
+            uri = (source / 'counter.sqlite3').as_uri() + '?mode=ro&immutable=1'
+            with closing(sqlite3.connect(uri, uri=True)) as copy:
+                require(read_environment(copy) == CANDIDATE,
+                        'Choose a verified release-candidate backup. Other environments cannot be restored here.')
+        root.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(prefix='.counter-install-', dir=root.parent) as temporary:
+            staging = Path(temporary) / 'Data'
+            folder = Documents(staging).folder('Store', create=True)
+            with closing(open_environment(folder, CANDIDATE, create=True)) as store:
+                if action == 'restore':
+                    store.restore(source, Documents(staging).folder('Recovery Copies', create=True))
+            Documents(staging).ensure()
+            checked_database(staging)
+            root.mkdir(exist_ok=True)
+            require(not any(root.iterdir()), 'The selected destination is no longer empty.')
+            # On Windows rename refuses to replace an existing destination.
+            (staging / 'Store').rename(root / 'Store')
+            Documents(root).ensure()
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, KEY, 0, winreg.KEY_SET_VALUE | ACCESS) as key:
         winreg.SetValueEx(key, VALUE, 0, winreg.REG_SZ, str(root))

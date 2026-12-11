@@ -6,6 +6,8 @@ The private standard candidate uses the original monochrome COUNTER-037 receipt 
 
 The Windows print action opens the printer dialog after issuance and verified archive publication. Print cancellation leaves the invoice and number available for reprinting. Export PDF and Excel downloads use Windows Downloads, with a separate permanent archive. Date folders use labels such as `12 - December 2026` and `11 December 2026`.
 
+For the current candidate, see the [RC3 installer and recovery guide](windows-rc3-guide.md).
+
 ## Install privately
 
 1. Compare the candidate SHA-256 with the adjacent checksum file. The installer is unsigned. Keep Windows trust and antivirus controls enabled.
