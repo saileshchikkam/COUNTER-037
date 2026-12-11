@@ -173,8 +173,6 @@ function DocumentDialog({ row, invoice, close }: { row: Row; invoice: Invoice; c
     <Button disabled={working} onClick={() => void run(() => downloadFile('book-xlsx', { scope: 'invoice', id: invoice.id }, 'Invoice.xlsx'))}>
       Export invoice XLSX
     </Button>
-    <Button disabled={working} onClick={() => void run(() => downloadFile('book-xlsx',
-      { scope: 'invoice', id: invoice.id, save_copy: true }, 'Invoice.xlsx'))}>Save XLSX copy</Button>
   </>}>
     {row.status === 'voided' && <p>Voided locally for testing. {row.void_reason}</p>}
     {row.original_number && <p>Linked correction for {row.original_number}</p>}
@@ -193,7 +191,10 @@ function MonthView({ year, month, navigate, openDraft, deleteDraft }: {
   openDraft: (row: Row, action: 'edit' | 'duplicate' | 'correction') => Promise<void>;
   deleteDraft: (id: string, revision: number) => Promise<void>;
 }) {
-  const [filters, setFilters] = useState(baseFilters);
+  const [filters, setFilters] = useState(() => {
+    const number = new URLSearchParams(window.location.hash.slice(1)).get('invoice');
+    return number ? { ...baseFilters, query: number, status: '' } : baseFilters;
+  });
   const query = useDeferredValue(filters.query);
   const [page, setPage] = useState(1);
   const [pending, setPending] = useState(false);
@@ -202,7 +203,6 @@ function MonthView({ year, month, navigate, openDraft, deleteDraft }: {
   const [reason, setReason] = useState('');
   const [view, setView] = useState<{ row: Row; invoice: Invoice }>();
   const [exportMode, setExportMode] = useState('month');
-  const [exportDestination, setExportDestination] = useState('download');
   const [exportOpen, setExportOpen] = useState(false);
   const [exportFrom, setExportFrom] = useState('');
   const [exportTo, setExportTo] = useState('');
@@ -264,7 +264,7 @@ function MonthView({ year, month, navigate, openDraft, deleteDraft }: {
   return <>
     <div className="book-heading">
       <div>
-        <Button icon="left" onClick={() => navigate(bookPath(year))}>Year overview</Button>
+        <Button className="book-back" icon="left" onClick={() => navigate(bookPath(year))}>Year overview</Button>
         <h1>{monthLabels[month - 1]} {year}</h1>
       </div>
       <div className="book-navigation">
@@ -280,15 +280,12 @@ function MonthView({ year, month, navigate, openDraft, deleteDraft }: {
         <Button onClick={() => { setFilters(baseFilters); setPage(1); }} disabled={!hasFilters}>Clear filters</Button>
         <Button kind="outlined" icon="download" onClick={() => setExportOpen(true)}>Export Excel</Button>
       </div>
-      <details className="book-more-filters">
-        <summary>More filters</summary>
-        <div className="book-filter-fields">
+      <div className="book-filter-fields">
         {stateFilters.slice(1).map(({ key, label, options }) => <Select key={key} label={label} options={options} value={filters[key]}
           onValue={value => update(key, value)} />)}
         <Field label="From date" type="date" value={filters.from} onValue={value => update('from', value)} />
         <Field label="To date" type="date" value={filters.to} onValue={value => update('to', value)} />
-        </div>
-      </details>
+      </div>
     </section>
     {message && !confirm && !exportOpen && <p className="book-message" role={message.error ? 'alert' : 'status'}>{message.text}</p>}
     {data ? <>
@@ -346,15 +343,13 @@ function MonthView({ year, month, navigate, openDraft, deleteDraft }: {
         onClick={() => void run(async () => {
           const selection = exportMode === 'filtered' ? filters : exportMode === 'daily' || exportMode === 'range'
             ? { from: exportFrom, to: exportMode === 'daily' ? exportFrom : exportTo } : {};
-          await downloadFile('book-xlsx', { year, month, scope: exportMode, filters: selection,
-            save_copy: exportDestination === 'both' }, 'Invoice Book.xlsx');
+          await downloadFile('book-xlsx', { year, month, scope: exportMode, filters: selection }, 'Invoice Book.xlsx');
           setExportOpen(false);
         })}>Download XLSX</Button>
     </>}>
+      <p>Excel exports are saved to Data Vault by reporting date and downloaded by your browser.</p>
       <Select label="Excel export scope" value={exportMode} onValue={setExportMode}
         options={[[ 'month', 'Entire month' ], [ 'daily', 'One day' ], [ 'range', 'Date range' ], [ 'filtered', 'Filtered records' ]]} />
-      <Select label="Save to" value={exportDestination} onValue={setExportDestination}
-        options={[[ 'download', 'Browser downloads' ], [ 'both', 'Downloads and Excel Reports' ]]} />
       {(exportMode === 'daily' || exportMode === 'range') && <Field label={exportMode === 'daily' ? 'Sales date' : 'Export from'}
         type="date" value={exportFrom} onValue={setExportFrom} />}
       {exportMode === 'range' && <Field label="Export to" type="date" value={exportTo} onValue={setExportTo} />}

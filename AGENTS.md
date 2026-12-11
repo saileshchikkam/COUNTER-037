@@ -1,6 +1,6 @@
 # COUNTER-037 engineering guide
 
-Billing Studio is an offline-first GST billing application. V0.8C applies the Soft Precision visual system.
+Billing Studio is an offline-first GST billing application. V0.8D refines daily entry and readable document filing.
 
 ## Workspace and delivery
 
@@ -21,6 +21,7 @@ Billing Studio is an offline-first GST billing application. V0.8C applies the So
 - Keep the TST guard active even when the visible identifier has no prefix. Require confirmation for new formats and a recorded reason for any forward adjustment to an issued series. Draft proposals must never allocate numbers. Preserve immutable identifiers, format and sequence position on restore.
 - Keep draft preview and PDF generation on the shared document model. View and export issued invoices from the checksum-verified archive. Recover missing originals from a matching verified copy when available. Regeneration requires the supported historical renderer. Preserve damaged bytes for investigation.
 - Keep the canonical PDF archive beside its private database. Publish readable copies from checksum-verified originals into the per-user local document directory. Exclude every generated document, database and backup from Git.
+- Use the immutable invoice date for readable PDF filing. Keep optional customer names confined to private readable copies. Save a verified XLSX copy by its reporting scope before sending the same bytes to the browser.
 - Invoice Book, Reports and XLSX must use saved snapshots. A rate filter selects whole invoices in the register and only the matching rate bucket on rate sheets. Exclude drafts and voids from issued sales.
 - Keep Data Vault on SQLite's backup API with checksum verification, recovery snapshots, and sequence protections. Test restoration and destructive operations only in disposable fixtures. Take a verified local backup before working on persistence or recovery.
 

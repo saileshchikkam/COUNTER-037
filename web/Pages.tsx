@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { api, downloadFile, errorMessage, money } from './billing';
-import type { Profile, Theme } from './billing';
+import { api, downloadFile, errorMessage, money, openPrintable } from './billing';
+import type { Invoice, Profile, Theme } from './billing';
 import type { Appearance } from './appearance';
 import { Button, Dialog, Field, Icon, Select } from './material';
 import type { SelectOption } from './material';
@@ -20,7 +20,7 @@ type VaultData = { database: string; healthy: boolean; primary: string; secondar
   history: { name: string; type: string }[]; last: { name?: string; copies?: number }; error: string;
   pdf_path: string; excel_path: string; pdf_count: number; excel_count: number; periods: string[];
   last_pdf: string; last_excel: string; last_primary: string; last_secondary: string; secondary_path: string;
-  archive_error: string; archive_pending: number };
+  archive_error: string; archive_pending: number; customer_names: boolean };
 export type Preferences = { supply: string; auto_pdf: boolean; start_number: number };
 export type Numbering = { year: string; series: string; initial: number; prefix: string; padding: number;
   revision: number; locked: boolean; last: string | null; next: string[]; mode: 'legacy' | 'custom';
@@ -189,7 +189,8 @@ export function ReportsPage() {
     <div className="utility-heading"><h1>Business Reports</h1>
       <Button kind="filled" disabled={!data || action.busy} onClick={() => void action.run(async () => {
         if (!data) return;
-        await downloadFile('book-xlsx', { scope: 'range', year: Number(data.from.slice(0, 4)),
+        await downloadFile('book-xlsx', { scope: period === 'daily' ? 'daily' : period === 'monthly' ? 'month' : 'range',
+          report_period: period, year: Number(data.from.slice(0, 4)),
           month: Number(data.from.slice(5, 7)), filters: { from: data.from, to: data.to } }, 'Sales report.xlsx');
       })}>Export report</Button></div>
     <div className="report-controls">
@@ -256,13 +257,16 @@ function backupTime(name?: string) {
     .format(new Date(`${year}-${month}-${day}T${hour}:${minute}:${second}`));
 }
 
-export function VaultPage({ restore }: { restore: (name: string) => Promise<void> }) {
+export function VaultPage({ restore, navigate }: { restore: (name: string) => Promise<void>; navigate: (path: string) => void }) {
   const resource = useResource<VaultData>('vault');
   const operation = useAction();
   const [destination, setDestination] = useState<string>();
   const [confirm, setConfirm] = useState<string>();
   const [status, setStatus] = useState('');
   const [period, setPeriod] = useState('');
+  const [query, setQuery] = useState('');
+  const search = useResource<{ id: string; number: string; date: string; customer: string }[]>(
+    'vault-search', JSON.stringify({ query: query.trim() }), !!query.trim());
   const execute = (action: () => Promise<void>) => void operation.run(async () => { setStatus(''); await action(); resource.refresh(); });
   const data = resource.data;
   const open = (kind: string) => execute(async () => { await api('vault-open', { kind, period }); });
@@ -307,6 +311,22 @@ export function VaultPage({ restore }: { restore: (name: string) => Promise<void
           <p>Last verified copy {backupTime(data.last_secondary)}</p>
           <Button kind="outlined" disabled={!data.secondary_path} onClick={() => open('secondary')}>Open secondary folder</Button></section>
       </div>
+      <section><h2>Find archived invoices</h2>
+        <Field label="Invoice number, customer or date" type="search" value={query} max={120} onValue={setQuery} />
+        <div className="utility-actions"><span>Include customer names in readable PDF filenames</span>
+          <md-switch aria-label="Include customer names in filenames" selected={data.customer_names || undefined} onClick={() => execute(async () => {
+            await api('vault-customer-names', { include: !data.customer_names });
+          })} /></div>
+        {query.trim() && (search.error ? <p role="alert">{search.error}</p> : search.data ? <>
+          {search.data.length === 0 && <p>No matching invoices.</p>}
+          {search.data.map(row => <div className="preference-row" key={row.id}>
+            <span><strong>{row.number}</strong> · {row.date}{row.customer && ` · ${row.customer}`}</span>
+            <div className="utility-actions"><Button onClick={() => execute(() => openPrintable(api<Invoice>('record', { id: row.id, issued: true, activate: false })))}>Open PDF</Button>
+              <Button onClick={() => execute(async () => { await api('vault-open', { kind: 'document', id: row.id }); })}>Open containing folder</Button>
+              <Button onClick={() => navigate(`/invoice-book/${row.date.slice(0, 7).replace('-', '/')}#invoice=${encodeURIComponent(row.number)}`)}>View in Invoice Book</Button></div>
+          </div>)}
+        </> : <ResourceStatus />)}
+      </section>
       <section><h2>Secondary backup destination</h2><div className="utility-fields">
         <Field label="Existing local folder" value={destination ?? data.secondary} onValue={setDestination} />
         <Button kind="outlined" disabled={operation.busy || destination === undefined} onClick={() => execute(async () => {
@@ -357,7 +377,7 @@ export function SettingsPage({ section, restore, profile, editProfile, preferenc
         <a key={id} href={'/settings#' + id} aria-current={id === selected ? 'location' : undefined}
           onClick={event => { if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
             event.preventDefault(); navigate('/settings#' + id); } }}>
-          <Icon name={icon} />{label}</a>)}{!group && <small>V0.8C</small>}</div>)}</nav>
+          <Icon name={icon} />{label}</a>)}{!group && <small>V0.8D</small>}</div>)}</nav>
       <div className="settings-panel" key={selected}>
     {selected === 'profile' && <section><div className="utility-heading"><h2>Business Profile</h2>
       <Button kind="outlined" onClick={editProfile}>Edit business</Button></div>
@@ -381,7 +401,7 @@ export function SettingsPage({ section, restore, profile, editProfile, preferenc
       {feedback && <p role="status">{feedback}</p>}{operation.error && <p role="alert" className="field-error">{operation.error}</p>}
     </section>}
     {selected === 'numbering' && <InvoiceNumbering />}
-    {selected === 'vault' && <VaultPage restore={restore} />}
+    {selected === 'vault' && <VaultPage restore={restore} navigate={navigate} />}
     {selected === 'appearance' && <section><h2>Appearance</h2><h3>Color theme</h3>
       <div className="theme-choices" role="group" aria-label="Color theme">
         {(['light', 'dark', 'system'] as const).map(choice => <button type="button" key={choice} aria-pressed={choice === theme}
@@ -402,7 +422,7 @@ export function SettingsPage({ section, restore, profile, editProfile, preferenc
       <h3>Saving and finalization</h3><dl className="shortcuts"><dt>Save draft</dt><dd><kbd>Ctrl</kbd> + <kbd>S</kbd></dd>
         <dt>Finalize and print</dt><dd><kbd>Ctrl</kbd> + <kbd>P</kbd></dd></dl>
       <h3>Document actions</h3><dl className="shortcuts"><dt>Exit full-screen preview</dt><dd><kbd>Esc</kbd></dd></dl></section>}
-    {selected === 'about' && <section><h2>About COUNTER-037</h2><p>Version 0.8C · GST Invoice v1.2</p>
+    {selected === 'about' && <section><h2>About COUNTER-037</h2><p>Version 0.8D · GST Invoice v1.2</p>
       <p>Local test environment. Records and documents are stored on this computer.</p>
       <Button kind="outlined" onClick={() => navigate('/settings#vault')}>View storage and backups</Button></section>}
       </div></div>

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import unicodedata
 from tempfile import NamedTemporaryFile
 
 from .domain import require
@@ -34,23 +35,33 @@ class Documents:
         parts = ('Invoice PDFs', str(issued.year), f'{issued.month:02d} - {month_name[issued.month]}')
         return self.folder(*parts, *((f'{issued.day:02d}',) if day else ()), create=create)
 
-    def pdf_path(self, invoice, *, create=False):
+    def pdf_path(self, invoice, *, create=False, include_name=False):
         number = invoice['number']
         require(re.fullmatch(r'[A-Z0-9/-]{1,32}', number), 'The invoice identifier cannot be used in the archive.')
-        path = self.invoice_folder(invoice['date'], day=True, create=create) / f"Invoice-{number.replace('/', '_')}.pdf"
+        name = unicodedata.normalize('NFC', invoice.get('party', {}).get('name', '')) if include_name else ''
+        name = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', ' ', name)
+        name = ''.join(c for c in name if unicodedata.category(c) != 'Cf')
+        name = ' '.join(name.split())[:56].strip(' .')
+        suffix = f' - {name}' if name else ''
+        path = self.invoice_folder(invoice['date'], day=True, create=create) / f"Invoice-{number.replace('/', '_')}{suffix}.pdf"
         require(path.resolve() == path, 'The readable PDF path is redirected.')
         return path
 
-    def pdf(self, invoice, source):
+    def pdf(self, invoice, source, *, include_name=True):
         checksum = invoice['document']['checksum']
-        path = self.pdf_path(invoice, create=True)
+        path = self.pdf_path(invoice, create=True, include_name=include_name)
         with source.open('rb') as stream:
             self.copy(path, checksum, lambda output: shutil.copyfileobj(stream, output))
+        if not include_name:
+            named = self.pdf_path(invoice, include_name=True)
+            if named != path and named.is_file():
+                require(file_hash(named) == checksum, 'A named PDF differs from the verified original. Review it before removing the name.')
+                named.unlink()
         return path
 
-    def excel(self, filename, data):
-        require(re.fullmatch(r'[A-Za-z0-9_-]+\.xlsx', filename), 'The report filename is invalid.')
-        folder = self.folder('Excel Reports', create=True)
+    def excel(self, filename, data, folder=None):
+        require(re.fullmatch(r'[A-Za-z0-9 _-]+\.xlsx', filename), 'The report filename is invalid.')
+        folder = folder or self.folder('Excel Reports', create=True)
         checksum = sha256(data).hexdigest()
         path = folder / filename
         require(path.resolve() == path, 'The Excel report path is redirected.')

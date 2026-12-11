@@ -105,6 +105,12 @@ def suggestions(store, kind, query, field):
         if not query:
             frequent = sorted(rows, key=lambda row: row.get('usage', 0), reverse=True)
             rows = list({row['id']: row for row in rows[:4] + frequent[:4] + rows}.values())
+        if field == 'hsn':
+            unique = {}
+            for row in rows:
+                if row['hsn']:
+                    unique.setdefault(row['hsn'], row)
+            rows = list(unique.values())
     else:
         keys = (field,) if field in ('name', 'mobile', 'gstin', 'address') else ('name', 'mobile', 'gstin')
         if query:

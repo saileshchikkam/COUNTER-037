@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ComponentProps } from 'react';
 import { api } from './billing';
 import type { Item, Party } from './billing';
@@ -17,7 +17,28 @@ export function Suggestion<T extends CatalogProduct | CatalogCustomer>({ kind, f
   const [result, setResult] = useState<{ query?: string; rows: T[] }>();
   const [index, setIndex] = useState(-1);
   const label = useId();
+  const host = useRef<HTMLDivElement>(null);
   const rows = open && result?.query === props.value ? result?.rows ?? [] : [];
+  useLayoutEffect(() => {
+    const root = host.current;
+    if (!rows.length || !root) return;
+    const bounds = root.getBoundingClientRect();
+    const editor = root.closest('.editor-pane')?.getBoundingClientRect();
+    const above = bounds.top - Math.max(0, editor?.top ?? 0) - 5;
+    const below = Math.min(window.innerHeight, editor?.bottom ?? window.innerHeight) - bounds.bottom - 5;
+    const side = below < 176 && above > below ? 'top' : 'bottom';
+    root.dataset.popupSide = side;
+    root.style.setProperty('--suggestion-height', Math.max(30, Math.min(176, side === 'top' ? above : below)) + 'px');
+  }, [rows.length]);
+  useEffect(() => {
+    if (!open) return;
+    const dismiss = (event: PointerEvent) => { if (!event.composedPath().includes(host.current!)) { setOpen(false); setIndex(-1); } };
+    document.addEventListener('pointerdown', dismiss);
+    return () => document.removeEventListener('pointerdown', dismiss);
+  }, [open]);
+  useEffect(() => {
+    if (index >= 0) document.getElementById(label + index)?.scrollIntoView({ block: 'nearest' });
+  }, [index, label]);
   useEffect(() => {
     if (!open || props.readOnly || props.disabled) return;
     const controller = new AbortController();
@@ -28,7 +49,7 @@ export function Suggestion<T extends CatalogProduct | CatalogCustomer>({ kind, f
     return () => { controller.abort(); window.clearTimeout(id); };
   }, [field, kind, open, props.value, props.readOnly, props.disabled]);
   const pick = (value: T) => { choose(value); setOpen(false); setIndex(-1); };
-  return <div className={['suggestion', props.className].filter(Boolean).join(' ')}
+  return <div ref={host} className={['suggestion', props.className].filter(Boolean).join(' ')}
     onFocus={() => { if (!props.readOnly && !props.disabled) setOpen(true); }}
     onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) { setOpen(false); setIndex(-1); } }}
     onKeyDown={event => {

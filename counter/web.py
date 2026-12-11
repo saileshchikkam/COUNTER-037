@@ -31,7 +31,7 @@ from . import invoice_layout
 from .fonts import load_fonts
 from . import catalog
 from .invoice_book import month_records, months
-from .sales import reports, workbook, workbook_filename
+from .sales import reports, workbook, workbook_filename, workbook_folder
 from .vault import Vault
 from .storage import Store, file_hash
 
@@ -164,18 +164,20 @@ class Billing:
     def archive(self, invoice, *, recover=True):
         existing = self.store.archived_document(invoice)
         if not existing and invoice['document']['status'] == 'ready':
-            readable = self.documents.pdf_path(invoice)
-            if readable.is_file():
-                require(file_hash(readable) == invoice['document']['checksum'],
-                        'The readable PDF failed its checksum. Restore a verified backup.')
-                existing = self.store.archive(invoice, lambda path: shutil.copyfile(readable, path))
+            readable = [self.documents.pdf_path(invoice, include_name=named) for named in (False, True)]
+            copies = [path for path in readable if path.is_file()]
+            if copies:
+                verified = next((path for path in copies if file_hash(path) == invoice['document']['checksum']), None)
+                require(verified, 'The readable PDF failed its checksum. Restore a verified backup.')
+                existing = self.store.archive(invoice, lambda path: shutil.copyfile(verified, path))
         if not existing:
             require(recover or invoice['document']['status'] != 'ready',
                     'An original PDF is missing. Use a verified backup or recover it from Invoice Book.')
             require(invoice['template_version'] in (TEMPLATE, 'v1.2-provisional'),
                     'The original PDF is missing and its historical template is unavailable.')
             existing = self.store.archive(invoice, lambda path: write_pdf(path, Document.from_data(invoice, testing=True)))
-        self.documents.pdf(self.store.invoice(invoice['id']), existing)
+        self.documents.pdf(self.store.invoice(invoice['id']), existing,
+                           include_name=self.store.setting('readable_customer_names', True))
         self.archive_errors.pop(invoice['id'], None)
         return existing
 
@@ -198,17 +200,35 @@ class Billing:
             timestamps = [path.stat().st_mtime for path in files]
             return len(files), datetime.fromtimestamp(max(timestamps), timezone.utc).isoformat() if timestamps else ''
         pdf_count, last_pdf = counts(pdf, '*/*/*/Invoice-*.pdf')
-        excel_count, last_excel = counts(excel, '*.xlsx')
+        excel_count, last_excel = counts(self.documents.root, '**/*.xlsx')
         return {**status, 'pdf_path': str(pdf), 'excel_path': str(excel),
                 'periods': [row[0] for row in self.store.db.execute('SELECT DISTINCT substr(issue_date,1,7) FROM invoices ORDER BY 1 DESC')],
                 'pdf_count': pdf_count, 'excel_count': excel_count,
                 'last_pdf': last_pdf, 'last_excel': last_excel,
                 'archive_error': next(iter(self.archive_errors.values()), self.folder_error),
-                'archive_pending': len(self.archive_queue)}
+                'archive_pending': len(self.archive_queue), 'customer_names': self.store.setting('readable_customer_names', True)}
+
+    def search_documents(self, data):
+        query = data.get('query', '')
+        require(isinstance(query, str) and len(query) <= 120, 'Enter up to 120 search characters.')
+        terms = query.strip().casefold().split()
+        results = []
+        for key, number, issued, customer in self.store.recent_invoices():
+            match = f'{number} {customer} {issued}'.casefold()
+            if all(term in match for term in terms):
+                results.append(dict(id=key, number=number, date=issued, customer=customer))
+                if len(results) == 50:
+                    break
+        return results
 
     def open_folder(self, data):
         kind = data.get('kind', 'primary')
-        if kind == 'period':
+        if kind == 'document':
+            invoice = self.store.invoice(data.get('id'))
+            require(invoice, 'Choose an issued invoice from Data Vault.')
+            path = self.documents.invoice_folder(invoice['date'], day=True)
+            require(path.is_dir(), 'The readable archive folder is unavailable. Retry the invoice archive first.')
+        elif kind == 'period':
             value = data.get('period', '')
             require(isinstance(value, str) and re.fullmatch(r'\d{4}(?:-\d{2})?', value), 'Select an archive year or month.')
             path = (self.documents.invoice_folder(value + '-01') if len(value) == 7
@@ -274,11 +294,8 @@ class Billing:
             require(invoice is not None, 'That issued invoice no longer exists.')
             try:
                 original = self.archive(invoice)
-            except (OSError, BillingError) as error:
-                original = self.store.archived_document(self.store.invoice(invoice['id']))
-                if not original:
-                    raise
-                self.archive_errors[invoice['id']] = str(error) if isinstance(error, BillingError) else 'The readable PDF copy is unavailable.'
+            except OSError as error:
+                raise BillingError('The permanent PDF could not be saved. Check storage and retry the archive in Data Vault.') from error
             return original.read_bytes(), f"COUNTER-037-TEST-{invoice['number'].replace('/', '_')}.pdf"
         document = self.document(record)
         require(party_address_fits(document.data['party']['address']), ADDRESS_WARNING)
@@ -372,6 +389,15 @@ class Billing:
             case 'vault-open':
                 self.open_folder(data)
                 return {}
+            case 'vault-search':
+                return self.search_documents(data)
+            case 'vault-customer-names':
+                require(type(data.get('include')) is bool, 'Choose whether to include customer names.')
+                store.set_setting('readable_customer_names', data['include'])
+                self.archive_queue.clear()
+                self.next_archive_scan = 0
+                self.retry_archives()
+                return self.vault_status()
             case 'vault-archive-retry':
                 try:
                     self.documents.ensure()
@@ -475,8 +501,9 @@ class Billing:
                 with closing(sqlite3.connect(uri, uri=True)) as copy:
                     format_column = ('coalesce(display_number,number)' if copy.execute('PRAGMA user_version').fetchone()[0] >= 3
                                      else 'number')
-                    known = {self.documents.pdf_path(dict(number=number, date=issued))
-                             for number, issued in copy.execute(f'SELECT {format_column},issue_date FROM invoices')}
+                    known = {self.documents.pdf_path(dict(number=number, date=issued, party=json.loads(party)), include_name=named)
+                             for number, issued, party in copy.execute(f'SELECT {format_column},issue_date,party FROM invoices')
+                             for named in (False, True)}
                 require(set((self.documents.root / 'Invoice PDFs').glob('*/*/*/Invoice-*.pdf')) <= known,
                         'This backup omits readable invoices. Reconcile the later documents before restoring.')
                 if known and not store.recent_invoices():
@@ -569,8 +596,11 @@ class Handler(BaseHTTPRequestHandler):
                 store = self.server.billing.store
                 content = workbook(store, data)
                 filename = workbook_filename(store, data)
-                if data.get('save_copy') is True:
-                    self.server.billing.documents.excel(filename, content)
+                documents = self.server.billing.documents
+                try:
+                    documents.excel(filename, content, workbook_folder(documents, store, data))
+                except OSError as error:
+                    raise BillingError('The permanent workbook could not be saved. Check storage and retry the export.') from error
                 self.reply(200, content, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', filename=filename)
             else:
                 self.reply_json(200, self.server.billing.action(action, data))

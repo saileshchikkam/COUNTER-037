@@ -168,7 +168,7 @@ class WebTests(unittest.TestCase):
         invoice = self.api('finalize', self.draft())['record']
         original = self.store.invoice(invoice['id'])
         self.store.archived_document(original).unlink()
-        self.billing.documents.pdf_path(original).unlink()
+        self.billing.documents.pdf_path(original, include_name=True).unlink()
         with patch.object(self.store, 'invoice', return_value={**original, 'template_version': 'future-test'}):
             response, content = self.call('api/book-document', {'id': original['id'], 'page': 0, 'recover': True})
         self.assertEqual(response.status, 422)
@@ -271,10 +271,10 @@ class WebTests(unittest.TestCase):
         with patch.object(self.billing.documents, 'pdf', side_effect=OSError('fixture write failure')):
             result = self.api('finalize', draft)
             self.assertIn('readable copy needs attention', result['warning'])
-            self.assertTrue(self.api('export', result['record']).startswith(b'%PDF-'))
+            self.assertEqual(self.call('api/export', result['record'])[0].status, 422)
         invoice = self.store.invoice(draft['id'])
-        readable = self.billing.documents.pdf_path(invoice)
-        self.assertEqual(readable.parts[-4:], ('2026', '12 - December', '10', 'Invoice-TST_26-27_00350.pdf'))
+        readable = self.billing.documents.pdf_path(invoice, include_name=True)
+        self.assertEqual(readable.parts[-4:], ('2026', '12 - December', '10', 'Invoice-TST_26-27_00350 - Example School Sports Club.pdf'))
         self.assertFalse(readable.exists())
         self.api('vault-archive-retry')
         original = self.store.archived_document(invoice)
@@ -285,30 +285,72 @@ class WebTests(unittest.TestCase):
             restored.restore(snapshot, recovered.recovery)
             recovered.retry_archives()
             self.assertEqual(restored.numbering('26-27', 'TST')['next'][0], 'TST/26-27/00351')
-            self.assertEqual(recovered.documents.pdf_path(invoice).read_bytes(), original.read_bytes())
+            self.assertEqual(recovered.documents.pdf_path(invoice, include_name=True).read_bytes(), original.read_bytes())
         self.assertEqual(self.api('finalize', draft)['record']['number'], invoice['number'])
 
     def test_excel_copy_and_folder_actions_use_fixed_local_paths(self):
         invoice = self.api('finalize', {**self.draft(), 'date': '2026-12-10'})['record']
         download = self.api('book-xlsx', {'scope': 'invoice', 'id': invoice['id'], 'save_copy': True})
-        folder = self.billing.documents.folder('Excel Reports')
+        month = self.billing.documents.invoice_folder('2026-12-10')
+        folder = self.billing.documents.invoice_folder('2026-12-10', day=True)
         report, = folder.glob('*.xlsx')
         self.assertEqual(report.read_bytes(), download)
-        for scope, name, filters in (('month', 'Invoice-Book-2026-12.xlsx', {}),
-                                    ('daily', 'Daily-Sales-2026-12-10.xlsx', {'from': '2026-12-10', 'to': '2026-12-10'})):
+        for scope, destination, name, filters in (('month', month, '2026-12 - Monthly Sales.xlsx', {}),
+                                    ('daily', folder, '2026-12-10 - Daily Sales.xlsx', {'from': '2026-12-10', 'to': '2026-12-10'}),
+                                    ('range', self.billing.documents.folder('Excel Reports','Date Ranges'), '2026-12-10 to 2027-01-01 - Sales.xlsx',
+                                     {'from': '2026-12-10', 'to': '2027-01-01'})):
             data = self.api('book-xlsx', {'scope': scope, 'year': 2026, 'month': 12, 'filters': filters, 'save_copy': True})
-            self.assertEqual((folder / name).read_bytes(), data)
-        self.assertEqual(self.api('vault')['excel_count'], 3)
+            self.assertEqual((destination / name).read_bytes(), data)
+        self.assertEqual(self.api('vault')['excel_count'], 4)
         with patch.object(os, 'startfile', create=True) as launch:
             for kind in ('pdf', 'excel', 'primary'):
                 self.api('vault-open', {'kind': kind, 'path': str(self.root)})
                 self.assertTrue(launch.call_args.args[0].is_relative_to(self.billing.documents.root))
             self.api('vault-open', {'kind': 'period', 'period': '2026-12'})
             self.assertEqual(launch.call_args.args[0].name, '12 - December')
+            self.api('vault-open', {'kind': 'document', 'id': invoice['id']})
+            self.assertEqual(launch.call_args.args[0], folder)
             launch.reset_mock()
             for invalid in ({'kind': 'path', 'path': str(self.root)}, {'kind': 'period', 'period': '../../'}, {'kind': 'secondary'}):
                 self.assertEqual(self.call('api/vault-open', invalid)[0].status, 422)
             launch.assert_not_called()
+
+    def test_report_period_files_use_their_reporting_windows(self):
+        for period, first, last, folder, filename in (
+            ('calendar', '2026-01-01', '2026-12-31', ('Excel Reports', '2026'), '2026 - Annual Sales.xlsx'),
+            ('financial', '2026-04-01', '2027-03-31', ('Excel Reports', 'FY 2026-27'), '2026-27 - Financial Year Sales.xlsx'),
+            ('range', '2026-12-02', '2026-12-05', ('Invoice PDFs', '2026', '12 - December'), '2026-12-02 to 2026-12-05 - Sales.xlsx'),
+        ):
+            result = self.api('book-xlsx', {'year': 2026, 'month': 12, 'scope': 'range', 'report_period': period,
+                                          'filters': {'from': first, 'to': last}})
+            self.assertEqual(self.billing.documents.folder(*folder).joinpath(filename).read_bytes(), result)
+
+    def test_search_filing_and_privacy_preserve_the_canonical_original(self):
+        entry = {**self.draft(), 'date': '2026-12-05', 'party': {**PARTY, 'name': 'Māyā / <Club>'}}
+        issued = self.api('finalize', entry)['record']
+        stored = self.store.invoice(issued['id'])
+        named = self.billing.documents.pdf_path(stored, include_name=True)
+        original = self.store.archived_document(stored)
+        self.assertEqual(named.parent.name, '05')
+        self.assertTrue(named.name.endswith(' - Māyā Club.pdf'))
+        for query in (issued['number'], 'māyā', '2026-12', '2026-12-05'):
+            self.assertEqual(self.api('vault-search', {'query': query})[0]['id'], issued['id'])
+        self.assertEqual(self.api('export', issued), named.read_bytes())
+        named.write_bytes(b'conflicting local copy')
+        self.assertEqual(self.call('api/export', issued)[0].status, 422)
+        self.assertEqual(named.read_bytes(), b'conflicting local copy')
+        self.assertTrue(original.read_bytes().startswith(b'%PDF-'))
+        named.write_bytes(original.read_bytes())
+        self.assertFalse(self.api('vault-customer-names', {'include': False})['customer_names'])
+        self.assertFalse(named.exists())
+        self.assertEqual(self.billing.documents.pdf_path(stored).read_bytes(), original.read_bytes())
+
+    def test_hsn_suggestions_deduplicate_nonempty_codes(self):
+        for description, hsn in (('One ball', '9506'), ('Another ball', '9506'), ('Racket', '9507')):
+            self.store.save_product({**item(), 'description': description, 'hsn': hsn})
+        rows = self.api('suggest', {'kind': 'products', 'field': 'hsn', 'query': '950'})
+        self.assertEqual({row['hsn'] for row in rows}, {'9506', '9507'})
+        self.assertEqual(len(rows), 2)
 
     def test_initial_preview_has_private_supplier_fields_separate_from_party(self):
         initial = self.api('initialize')
@@ -578,11 +620,11 @@ class WebTests(unittest.TestCase):
             def cell(sheet, ref):
                 root = ElementTree.fromstring(book.read(f'xl/worksheets/sheet{sheet}.xml'))
                 return root.find(f".//s:c[@r='{ref}']/s:v", ns).text
-            self.assertEqual(cell(2, 'I2'), '2000')
-            self.assertEqual(cell(6, 'D2'), '1000')
-            self.assertEqual(cell(7, 'D2'), '1000')
-            self.assertEqual(cell(10, 'B2'), '1')
-            self.assertTrue(cell(2, 'A2').isdigit())
+            self.assertEqual(cell(2, 'I9'), '2000')
+            self.assertEqual(cell(6, 'D9'), '1000')
+            self.assertEqual(cell(7, 'D9'), '1000')
+            self.assertEqual(cell(10, 'B9'), '1')
+            self.assertTrue(cell(2, 'A9').isdigit())
             self.assertNotIn(b'<f>', book.read('xl/worksheets/sheet2.xml'))
 
     def test_vault_automatic_and_secondary_copies_are_verified_and_restorable(self):
@@ -664,12 +706,12 @@ class WebTests(unittest.TestCase):
         december = self.store.finalize({**self.draft(), 'date': '2026-12-01'})
         params = {'year': year, 'month': month}
         self.assertEqual(self.api('book-month', {**params, 'page': 2})['days'][0]['issued_count'], 52)
-        cases = [({}, 52, 'Invoice-Book-2026-11.xlsx', 10),
+        cases = [({}, 52, '2026-11 - Monthly Sales.xlsx', 10),
                  ({'scope': 'daily', 'filters': {'from': '2026-11-30', 'to': '2026-11-30'}}, 52,
-                  'Daily-Sales-2026-11-30.xlsx', 10),
+                  '2026-11-30 - Daily Sales.xlsx', 10),
                  ({'scope': 'range', 'filters': {'from': '2026-11-30', 'to': '2026-12-01'}}, 53,
-                  'Sales-2026-11-30-to-2026-12-01.xlsx', 10),
-                 ({'scope': 'filtered', 'filters': {'rate': '18'}}, 52, 'Invoice-Book-2026-11-Filtered.xlsx', 10),
+                  '2026-11-30 to 2026-12-01 - Sales.xlsx', 10),
+                 ({'scope': 'filtered', 'filters': {'rate': '18'}}, 52, '2026-11 - Monthly Sales - Filtered ', 10),
                  ({'scope': 'invoice', 'id': december['id']}, 1,
                   "Invoice-" + december['number'].replace('/', '_') + '.xlsx', 3)]
         ns = {'s': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'}
@@ -685,7 +727,7 @@ class WebTests(unittest.TestCase):
                     meta = ElementTree.fromstring(book.read('xl/workbook.xml'))
                     self.assertEqual(len(meta.findall('.//s:sheet', ns)), sheets)
                     register = ElementTree.fromstring(book.read(f'xl/worksheets/sheet{2 if sheets == 10 else 1}.xml'))
-                    self.assertEqual(len(register.findall('.//s:row', ns)), invoice_count + 1)
+                    self.assertEqual(len([row for row in register.findall('.//s:row', ns) if int(row.attrib['r']) >= 9]), invoice_count)
 
     def test_v06_vault_secondary_failure_and_restore_missing_original(self):
         invoice = self.api('finalize', self.draft())['record']

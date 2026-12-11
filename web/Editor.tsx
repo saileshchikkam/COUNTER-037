@@ -33,14 +33,13 @@ export function Editor({ record, proposedNumber, openNumbering, supplierState, s
   const selectedRow = useRef(0);
   const menuAction = (action: (row: number) => void) => () => action(selectedRow.current);
 
-  return <div className="editor-pane" id="billing-editor">
+  return <div className="editor-pane" id="billing-editor" tabIndex={0} role="region" aria-label="Invoice editor">
     <div className="editor-content">
       <div className="editor-title">
         <h1>{issued ? 'Test invoice' : 'Invoice editor'}</h1>
         {issued && <span className="issued-number">{record.number}</span>}
         {!issued && record.correction_of && <span className="issued-number">Linked test correction draft</span>}
         {!issued && <div className="editor-jumps">
-          <Button onClick={() => document.querySelector<HTMLElement>('#product-description')?.focus()}>Enter products</Button>
           {record.items.length > 0 && <Button onClick={() => document.getElementById('added-products')?.scrollIntoView({ block: 'start' })}>
             Review items
           </Button>}
@@ -55,9 +54,8 @@ export function Editor({ record, proposedNumber, openNumbering, supplierState, s
           </div>}
         </div>
         <div className="party-fields">
-          {partyFields.map(({ key, name, max, type, mode }) => <Suggestion<CatalogCustomer> key={key}
-            kind="customers" field={key} id={'party-' + key} label={name} choose={actions.chooseCustomer}
-            describe={value => [value.name, [value.mobile, value.gstin, value.address].filter(Boolean).join(' · ')]}
+          {partyFields.map(({ key, name, max, type, mode }) => <Field key={key}
+            id={'party-' + key} label={name}
             className={key === 'address' ? 'party-address' : undefined} rows={key === 'address' ? 3 : undefined}
             error={key === 'address' ? addressWarning ?? undefined : undefined}
             value={record.party[key]} readOnly={issued || busy} max={max} type={type} mode={mode}
@@ -115,11 +113,7 @@ export function Editor({ record, proposedNumber, openNumbering, supplierState, s
           <Rate value={entry.rate} disabled={busy} onValue={rate => { if (rate !== entry.rate) changeEntry({ rate }); }} />
         </div>
         <div className="price-fields">
-          {keys.map(([key, label]) => key === 'quantity' ? <Field key={key} id="product-quantity" label={label}
-            value={entry.quantity} mode="decimal" max={15} readOnly={busy} onValue={quantity => changeEntry({ quantity })} />
-            : <Suggestion<CatalogProduct> key={key} id={'product-' + key} label={label} value={entry[key]}
-            kind="products" field={key} choose={value => changeEntry({ [key]: key === 'price' ? value.last_price ?? value.price : value[key] })}
-            describe={value => [key === 'price' ? value.last_price ?? value.price : value[key], value.description]}
+          {keys.map(([key, label]) => <Field key={key} id={'product-' + key} label={label} value={entry[key]}
             mode={key === 'unit' ? undefined : 'decimal'} max={key === 'unit' ? 12 : 15} readOnly={busy}
             onValue={value => changeEntry({ [key]: value })} />)}
         </div>

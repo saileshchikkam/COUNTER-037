@@ -94,7 +94,8 @@ def verify_workbook(content, expected):
     with ZipFile(BytesIO(content)) as archive:
         index = ET.fromstring(archive.read('xl/workbook.xml'))
         assert [sheet.attrib['name'] for sheet in index.findall('x:sheets/x:sheet', ns)][1] == 'All Invoices'
-        rows = ET.fromstring(archive.read('xl/worksheets/sheet2.xml')).findall('x:sheetData/x:row', ns)[1:]
+        rows = [row for row in ET.fromstring(archive.read('xl/worksheets/sheet2.xml')).findall('x:sheetData/x:row', ns)
+                if int(row.attrib['r']) >= 9]
         assert len(rows) == expected['count']
         for column, key in zip('IJK', ('gross', 'taxable', 'tax')):
             assert sum(Decimal(cell.findtext('x:v', namespaces=ns)) * 100 for row in rows

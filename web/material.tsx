@@ -196,8 +196,14 @@ export function Dialog({ title, close, children, actions, size }: {
   useLayoutEffect(() => {
     const dialog = ref.current!;
     const trigger = document.activeElement;
+    // Material Web exposes no part for the dialog's internal scroll container.
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync('.scroller{scrollbar-width:none}@media(forced-colors:active){.scroller{scrollbar-width:auto}}');
+    const root = dialog.shadowRoot;
+    if (root) root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
     dialog.show();
     return () => {
+      if (root) root.adoptedStyleSheets = root.adoptedStyleSheets.filter(style => style !== sheet);
       if (trigger instanceof HTMLElement && trigger !== document.body) {
         requestAnimationFrame(() => {
           if (trigger.isConnected && document.activeElement === document.body) trigger.focus();

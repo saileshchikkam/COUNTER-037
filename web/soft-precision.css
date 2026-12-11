@@ -48,9 +48,9 @@ table, .next-number, .report-overview, .bill-money { font-variant-numeric: tabul
 table { border-radius: 0; }
 md-outlined-text-field[type='search'] { --md-outlined-text-field-container-shape: var(--search-corner); }
 md-dialog.dialog-profile {
-  --md-dialog-container-shape: 1px;
-  --md-outlined-text-field-container-shape: 1px;
-  --md-outlined-select-text-field-container-shape: 1px;
+  --md-dialog-container-shape: 16px;
+  --md-outlined-text-field-container-shape: 6px;
+  --md-outlined-select-text-field-container-shape: 6px;
   --md-outlined-text-field-container-height: 50px;
   --md-outlined-select-text-field-container-height: 50px;
   --md-outlined-text-field-input-text-size: 17px;
@@ -73,9 +73,21 @@ md-dialog.dialog-profile {
 .editor-content { gap: var(--section-gap); padding: 12px 16px 24px; }
 .book-months a { border-radius: var(--sub-panel-corner); }
 .book-months a[aria-current], .book-months a:hover { background: var(--selected); }
-.suggestion-list { border-radius: var(--search-corner); }
+.suggestion { position: relative; }
+.suggestion-list { position: absolute; z-index: 5; inset-inline: 0; top: calc(100% + 4px); max-height: var(--suggestion-height, 176px); border-radius: var(--search-corner); box-shadow: 0 4px 12px #0002; }
+.suggestion[data-popup-side='top'] .suggestion-list { top: auto; bottom: calc(100% + 4px); }
+.editor-title h1 { font-size: calc(19px + var(--ui-step)); }
+.editor-title { min-height: 0; }
+.book-back { --md-text-button-with-leading-icon-leading-space: 0px; }
+.book-months a { min-height: 0; padding: 12px; }
+.book-filter-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr)); }
+html, .utility-page, .editor-pane, .paper-viewport, .table-scroll, .book-records-wrap, .suggestion-list, .choice-list, .dialog-content, md-dialog {
+  scrollbar-width: none; scrollbar-gutter: auto;
+}
+@media (forced-colors: active) {
+  html, .utility-page, .editor-pane, .paper-viewport, .table-scroll, .book-records-wrap, .suggestion-list, .choice-list, .dialog-content, md-dialog { scrollbar-width: auto; }
+}
 .report-overview { background: var(--md-sys-color-surface-container-lowest); }
-.utility-page:not(.settings-workspace), .book-overview, .book-month { padding-inline: 16px; }
 .paper-frame { border-radius: 0; }
 .bill-money strong { font-size: clamp(24px, 3vw, 32px); }
 
