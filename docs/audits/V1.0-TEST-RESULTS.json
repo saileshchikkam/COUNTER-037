@@ -1,0 +1,259 @@
+{
+  "milestone": "V1.0.0-rc2",
+  "date": "2026-12-12",
+  "baseline": "8cb6a667d60513f81a8dd36814f29534e004de5d",
+  "tests": [
+    {
+      "id": "BASE-01",
+      "component": "Workspace and backup",
+      "expected": "Use the V0.9 checkpoint and verify the protected data backup.",
+      "actual": "Baseline 8cb6a667d60513f81a8dd36814f29534e004de5d on D:. Four SQLite/original manifest entries and twelve readable files verified.",
+      "method": "Git, SQLite backup API and SHA-256",
+      "evidence": "Pre-change snapshot and readable manifest checks",
+      "status": "PASS"
+    },
+    {
+      "id": "ENV-01",
+      "component": "Store isolation",
+      "expected": "Separate development, candidate and production and reject cross-environment restore.",
+      "actual": "Both cross-environment restore directions and development opening of candidate/production were rejected.",
+      "method": "Automated isolated SQLite tests",
+      "evidence": "test_production_gate_and_cross_environment_restore",
+      "status": "PASS"
+    },
+    {
+      "id": "ENV-02",
+      "component": "Activation",
+      "expected": "Require build approval and explicit activation before genuine issuance.",
+      "actual": "The packaged fixture rejected both operations with 422. An in-memory synthetic approval exercised the approved architecture.",
+      "method": "Frozen worker and automated synthetic test",
+      "evidence": "Packaged production-boundary fixture and versioned original test",
+      "status": "PASS"
+    },
+    {
+      "id": "GST-01",
+      "component": "Automatic split",
+      "expected": "Set the tax split from the applicable place of supply and preserve backend validation.",
+      "actual": "Andhra Pradesh selected CGST plus SGST. Tamil Nadu selected IGST and survived reload. The backend rejected a conflicting submitted split.",
+      "method": "In-app browser and HTTP tests",
+      "evidence": "Isolated browser fixture and explicit-tax validation regression",
+      "status": "PASS"
+    },
+    {
+      "id": "GST-02",
+      "component": "Financial accuracy",
+      "expected": "Reconcile supported rates, split and rounding through the persisted outputs.",
+      "actual": "The five numeric fixtures matched. The mixed invoice was 22300 gross, 20000 taxable and 2300 tax in paise.",
+      "method": "Independent expected values versus application outputs",
+      "evidence": "Preview, SQLite, original PDF text, Invoice Book, XLSX XML and Business Reports",
+      "status": "PASS"
+    },
+    {
+      "id": "GST-03",
+      "component": "Historical owner concern",
+      "expected": "Identify and reconcile the original reported 18% invoice.",
+      "actual": "The earlier diagnostic does not identify the reported invoice or the exact discrepancy.",
+      "method": "Prior audit review",
+      "evidence": "V0.6-18-PERCENT-GST-DIAGNOSTIC.md",
+      "status": "BLOCKED"
+    },
+    {
+      "id": "GST-04",
+      "component": "Accountant scope",
+      "expected": "Obtain approval of products, rates, legal copy workflow and applicable filings.",
+      "actual": "CBIC and India Code provisions reviewed. The candidate has no approved production policy.",
+      "method": "Authoritative statutory source review",
+      "evidence": "V1.0-RELEASE-BLOCKERS.md",
+      "status": "BLOCKED"
+    },
+    {
+      "id": "DOC-01",
+      "component": "Original and draft",
+      "expected": "Preserve existing originals and distinguish exported drafts.",
+      "actual": "Three canonical hashes matched. Draft export contains DRAFT. The staged production template uses ORIGINAL FOR RECIPIENT under the synthetic approval test.",
+      "method": "SHA-256 and Qt PDF text extraction",
+      "evidence": "Verified pre-change manifest and production template test",
+      "status": "PASS"
+    },
+    {
+      "id": "DOC-02",
+      "component": "Readable filing",
+      "expected": "Use explicit dates and preserve older matches on repeat migration.",
+      "actual": "Twelve legacy matches yielded six current files. No conflicts. Legacy file and canonical hashes still matched.",
+      "method": "Two live read-only verification passes and synthetic migrations",
+      "evidence": "Snapshot verification and calendar/report tests",
+      "status": "PASS"
+    },
+    {
+      "id": "DOC-03",
+      "component": "Downloads",
+      "expected": "Resolve Windows Downloads and validate export paths.",
+      "actual": "Windows Known Folder resolved. Filename and path handling reviewed. A user-clicked packaged download remains an interactive check.",
+      "method": "Windows Known Folder API and source review",
+      "evidence": "downloads_folder and packaged download callback",
+      "status": "PASS"
+    },
+    {
+      "id": "DOC-04",
+      "component": "Workbook compatibility",
+      "expected": "Open the generated workbook in native Microsoft Excel.",
+      "actual": "Workbook structure and values passed independent XML checks. A native Excel opening and repair-prompt check is pending.",
+      "method": "XLSX archive reader",
+      "evidence": "V1.0 financial reconciliation and V0.9 acceptance",
+      "status": "BLOCKED"
+    },
+    {
+      "id": "BILL-01",
+      "component": "Full automation",
+      "expected": "Pass the complete applicable regression suite on the final runtime.",
+      "actual": "28 domain/storage, 45 web and nine isolated Qt tests passed. TypeScript passed.",
+      "method": "CPython 3.14.11 and Qt 6.12.1 test runner",
+      "evidence": "scripts/verify.py and TypeScript --noEmit",
+      "status": "PASS"
+    },
+    {
+      "id": "BILL-02",
+      "component": "Controlled workload",
+      "expected": "Reconcile numbered history, reports, originals and restore after 1,000 test invoices.",
+      "actual": "990 issued invoices reconciled after ten voids. Twelve drafts survived restore and three archived PDFs were verified.",
+      "method": "Synthetic workload and independent workbook comparison",
+      "evidence": "scripts/v07a_workload.py",
+      "status": "PASS"
+    },
+    {
+      "id": "BILL-03",
+      "component": "Core workflows",
+      "expected": "Keep catalogs, customers, booking, numbering, settings and recovery usable.",
+      "actual": "Source and SQLite tests passed for the existing workflow contracts and financial-year transition.",
+      "method": "Full automated suite and prior evidence crosswalk",
+      "evidence": "test_domain, test_storage, test_web and test_studio",
+      "status": "PASS"
+    },
+    {
+      "id": "PRINT-01",
+      "component": "Print source and cancellation",
+      "expected": "Allow only the verified source of an issued invoice, independent of number allocation.",
+      "actual": "Authorized retrieval matched the exact original bytes. Invalid paths were rejected. Cancellation and no-printer tests did not create a duplicate invoice.",
+      "method": "Authenticated route and Qt test fixture",
+      "evidence": "test_print_only_retrieves_verified_original_and_handles_spooler_results",
+      "status": "PASS"
+    },
+    {
+      "id": "PRINT-02",
+      "component": "Microsoft Print to PDF",
+      "expected": "Produce readable uncropped A4 pages with the exact identifier and totals.",
+      "actual": "Initial visual clipping was detected with a nearly full spool volume. Direct spooler checks now reject a failed page draw. The corrected retest preserved four complete A4 pages, the expected identifier and totals, and a separate two-page selection.",
+      "method": "Windows printer driver and Poppler render",
+      "evidence": "Private print-evidence",
+      "status": "PASS"
+    },
+    {
+      "id": "PRINT-03",
+      "component": "Native dialog and paper",
+      "expected": "Complete actual printer dialog interaction, selection, page range, copies, cancellation and physical output.",
+      "actual": "Automated cancellation and no-printer behavior passed. Operator dialog and physical paper checks remain open.",
+      "method": "Source and hosted test capability review",
+      "evidence": "V1.0-RELEASE-BLOCKERS.md",
+      "status": "BLOCKED"
+    },
+    {
+      "id": "WIN-01",
+      "component": "Packaged startup",
+      "expected": "Open the exact frozen app and cover the monitor with the client area.",
+      "actual": "The fullscreen client was 1536 by 960 at origin 0,0, matching the monitor. Qt WebEngine and the unique backend started.",
+      "method": "Win32 geometry and process inspection",
+      "evidence": "Native RC2 window fixture",
+      "status": "PASS"
+    },
+    {
+      "id": "WIN-02",
+      "component": "Window lifecycle",
+      "expected": "Reuse the same store on duplicate startup and end only the owned backend on close.",
+      "actual": "Duplicate launch exited, GUI close ended its worker, and the saved synthetic draft reopened.",
+      "method": "Exact frozen GUI and restarted worker",
+      "evidence": "Native RC2 fixture",
+      "status": "PASS"
+    },
+    {
+      "id": "WIN-03",
+      "component": "Interactive controls",
+      "expected": "Verify F11, Escape precedence, DPI, focus and last-keystroke save on Windows.",
+      "actual": "Fullscreen launch and normal close passed. Native interactive cases are pending.",
+      "method": "Code review and hosted verification boundary",
+      "evidence": "V1.0-RELEASE-BLOCKERS.md",
+      "status": "BLOCKED"
+    },
+    {
+      "id": "WIN-04",
+      "component": "Installer lifecycle",
+      "expected": "Fresh install, upgrade, preserved-data uninstall and reconnect the exact RC2 on a clean Windows account.",
+      "actual": "The host has the owner's registered RC1 installation. The exact RC2 executable was verified in its own fixture. No clean account or VM was available.",
+      "method": "Installed apps lookup and frozen fixture",
+      "evidence": "V0.9 prior lifecycle reference and RC2 audit",
+      "status": "BLOCKED"
+    },
+    {
+      "id": "WIN-05",
+      "component": "Field operation",
+      "expected": "Verify full external network disconnection, reboot and independent-device recovery.",
+      "actual": "Loopback operation and verified same-store restore passed. Machine-level field checks are pending.",
+      "method": "Local fixture and owner test boundary",
+      "evidence": "V1.0-RELEASE-BLOCKERS.md",
+      "status": "BLOCKED"
+    },
+    {
+      "id": "SEC-01",
+      "component": "Loopback security",
+      "expected": "Reject unauthorized reads/writes, foreign origin and filesystem traversal.",
+      "actual": "Frozen worker bound an assigned 127.0.0.1 port. Anonymous and foreign origin requests returned 403. Private-path requests were rejected.",
+      "method": "Packaged HTTP fixture and source audit",
+      "evidence": "V1.0-SECURITY-REVIEW.md",
+      "status": "PASS"
+    },
+    {
+      "id": "SEC-02",
+      "component": "Supply chain",
+      "expected": "Audit exact runtime and compatible build inputs and retest fixes.",
+      "actual": "Patched Vite, source-map-js, CPython, Qt and setuptools. npm and 14 exact PyPI version responses had zero matches after changes.",
+      "method": "Vendor advisories, npm, PyPI and CycloneDX inventory",
+      "evidence": "Final SBOM and V1.0-SECURITY-REVIEW.md",
+      "status": "PASS"
+    },
+    {
+      "id": "SEC-03",
+      "component": "Package and Defender",
+      "expected": "Verify checksum, unsigned status and scan actual installer and executable files.",
+      "actual": "The 198,149,388-byte installer was unsigned with SHA-256 eafe678f3ac28a85f6810659396a02a5abed0bae5298bb19dea5627c6cb2569e. Defender reported no threats for the exact installer, app and WebEngine helper. The standard payload scan found no private inputs among the checked classes.",
+      "method": "SHA-256, Authenticode, Defender and package inventory",
+      "evidence": "V1.0-FINAL-ACCEPTANCE-AUDIT.md",
+      "status": "PASS"
+    },
+    {
+      "id": "SEC-04",
+      "component": "Signing and GitHub alerts",
+      "expected": "Verify authorized signing and determine repository alert status.",
+      "actual": "User and machine certificate stores had zero code-signing certificates. GitHub returned 403 and reported Dependabot alerts disabled.",
+      "method": "Windows certificate stores and GitHub REST API",
+      "evidence": "V1.0-SECURITY-REVIEW.md",
+      "status": "BLOCKED"
+    },
+    {
+      "id": "BRAND-01",
+      "component": "Standard branding",
+      "expected": "Use an original receipt mark, a nine-size ICO and exclude the private edition assets.",
+      "actual": "Standard SVG and icon matched the approved local assets. The frozen app returned the standard SVG. Development independently retains the private mark.",
+      "method": "Package inventory, icon inspection and authenticated request",
+      "evidence": "web/counter-mark.svg and package audit",
+      "status": "PASS"
+    },
+    {
+      "id": "PREVIEW-01",
+      "component": "Development preview",
+      "expected": "Leave localhost:3037 on the authoritative development store.",
+      "actual": "Reloaded editor was visible with automatic GST and development mode. HTTP returned 200 after the fixture was stopped.",
+      "method": "Codex Run action and browser verification",
+      "evidence": "http://localhost:3037/",
+      "status": "PASS"
+    }
+  ]
+}

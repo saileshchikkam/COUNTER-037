@@ -1,13 +1,19 @@
 """Windows desktop host for the same local Material Web build."""
 
+import ctypes
+import json
 from pathlib import Path
 from hashlib import sha256
+import re
 from secrets import token_hex
 import sys
 from time import monotonic
+from urllib.error import HTTPError
+from urllib.request import ProxyHandler, Request, build_opener
+from uuid import UUID
 
 from PySide6.QtCore import QLockFile, QProcess, QProcessEnvironment, QTimer, QUrl
-from PySide6.QtGui import QIcon
+from PySide6.QtGui import QIcon, QKeySequence, QShortcut
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineUrlRequestInterceptor
 from PySide6.QtWebEngineWidgets import QWebEngineView
@@ -15,6 +21,21 @@ from PySide6.QtWidgets import QApplication, QMainWindow, QMessageBox
 
 from .documents import Documents
 from .domain import BillingError, require
+from .native_print import print_original
+
+
+def downloads_folder():
+    folder_id = (ctypes.c_byte * 16).from_buffer_copy(UUID('374DE290-123F-4565-9164-39C4925E467B').bytes_le)
+    value = ctypes.c_wchar_p()
+    result = ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(folder_id), 0, None, ctypes.byref(value))
+    try:
+        require(result == 0 and value.value, 'Windows Downloads is unavailable.')
+        path = Path(value.value).resolve(strict=True)
+        require(path.is_dir() and not str(path).startswith('\\\\'), 'Windows Downloads is unavailable on this computer.')
+        return path
+    finally:
+        if value:
+            ctypes.windll.ole32.CoTaskMemFree(value)
 
 
 class LocalRequests(QWebEngineUrlRequestInterceptor):
@@ -38,12 +59,20 @@ class LocalRequests(QWebEngineUrlRequestInterceptor):
 
 
 class Page(QWebEnginePage):
-    def __init__(self, profile, requests, parent):
+    def __init__(self, profile, requests, parent, command):
         super().__init__(profile, parent)
         self.requests = requests
+        self.command = command
 
     def acceptNavigationRequest(self, url, navigation_type, main_frame):
-        return self.requests.matches(url)
+        if not self.requests.matches(url):
+            return False
+        if url.path().startswith('/desktop-command/'):
+            if main_frame and self.requests.token and not url.hasQuery() and not url.hasFragment():
+                path = url.path()
+                QTimer.singleShot(0, lambda: self.command(path))
+            return False
+        return True
 
 
 class Window(QMainWindow):
@@ -52,24 +81,32 @@ class Window(QMainWindow):
         self.setWindowTitle('COUNTER-037 | Billing Studio')
         self.allow_close = False
         self.closing = False
+        self.printing = False
         self.profile = QWebEngineProfile(self)
         self.requests = LocalRequests(url, self.profile, token)
         self.profile.setUrlRequestInterceptor(self.requests)
         self.profile.downloadRequested.connect(lambda download: self.download(root, download))
         self.view = QWebEngineView(self)
-        self.page = Page(self.profile, self.requests, self.view)
+        self.page = Page(self.profile, self.requests, self.view, self.command)
         self.view.setPage(self.page)
         self.setCentralWidget(self.view)
+        if token:
+            self.fullscreen_shortcut = QShortcut(QKeySequence('F11'), self)
+            self.fullscreen_shortcut.activated.connect(self.toggle_fullscreen)
         self.view.load(QUrl(url))
 
     def download(self, root, download):
         try:
-            folder = Documents(root).folder('downloads', create=True)
+            folder = downloads_folder() if self.requests.token else Documents(root).folder('downloads', create=True)
             name = Path(download.downloadFileName()).name
             require(name not in ('', '.', '..') and ':' not in name and (folder / name).resolve() == folder / name,
                     'The download path is redirected or invalid.')
+            target = folder / name
+            if target.exists():
+                target = target.with_stem(f'{target.stem} - {token_hex(4)}')
+            require(not target.exists() and target.resolve() == target, 'The destination already exists.')
             download.setDownloadDirectory(str(folder))
-            download.setDownloadFileName(name)
+            download.setDownloadFileName(target.name)
             download.accept()
         except (OSError, BillingError):
             download.cancel()
@@ -81,27 +118,70 @@ class Window(QMainWindow):
             return
         event.ignore()
         if not self.closing:
-            self.closing = True
-            self.close_deadline = monotonic() + 12
-            self.page.runJavaScript("delete document.documentElement.dataset.closeState; "
-                                    "document.dispatchEvent(new Event('counter:flush'))", self.check_close)
+            self.begin_close()
+
+    def begin_close(self):
+        self.closing = True
+        self.view.setEnabled(False)
+        self.close_deadline = monotonic() + 12
+        self.close_id = token_hex(12)
+        self.page.runJavaScript(f"document.documentElement.dataset.closeState = 'pending:{self.close_id}'; "
+                                f"if (document.querySelector('main.startup') && !document.querySelector('#billing-editor')) "
+                                f"document.documentElement.dataset.closeState = 'startup:{self.close_id}'; else "
+                                f"document.dispatchEvent(new CustomEvent('counter:flush', {{detail: '{self.close_id}'}}));",
+                                self.check_close)
 
     def check_close(self, *_):
         self.page.runJavaScript("document.documentElement.dataset.closeState || ''", self.close_when_saved)
 
     def close_when_saved(self, state):
-        if state == 'pending' and monotonic() < self.close_deadline:
+        if state in (None, '', f'pending:{self.close_id}') and monotonic() < self.close_deadline:
             QTimer.singleShot(150, self.check_close)
         else:
-            if state not in ('', 'ready'):
-                result = QMessageBox.warning(self, 'Draft not saved', 'Stay open to retry saving, or close with unsaved changes.',
-                                             QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
+            if state not in (f'ready:{self.close_id}', f'startup:{self.close_id}'):
+                result = QMessageBox.warning(self, 'Draft not saved', 'Retry saving, stay open, or close and discard unsaved changes.',
+                                             QMessageBox.StandardButton.Retry | QMessageBox.StandardButton.Discard |
+                                             QMessageBox.StandardButton.Cancel,
                                              QMessageBox.StandardButton.Cancel)
+                if result == QMessageBox.StandardButton.Retry:
+                    self.begin_close()
+                    return
                 if result != QMessageBox.StandardButton.Discard:
                     self.closing = False
+                    self.view.setEnabled(True)
                     return
             self.allow_close = True
             self.close()
+
+    def toggle_fullscreen(self):
+        self.showMaximized() if self.isFullScreen() else self.showFullScreen()
+
+    def command(self, path):
+        if path == '/desktop-command/windowed':
+            if self.isFullScreen():
+                self.showMaximized()
+            return
+        match = re.fullmatch(r'/desktop-command/print/([0-9a-f-]{36})', path)
+        if not match or self.printing or self.closing:
+            return
+        self.printing = True
+        try:
+            origin = self.requests.local.toString().rstrip('/')
+            request = Request(origin + '/api/desktop-print', data=json.dumps({'id': match[1]}).encode(), headers={
+                'Content-Type': 'application/json', 'Origin': origin, 'X-Counter-037': 'billing',
+                'X-Counter-Desktop': self.requests.token.decode('ascii')})
+            try:
+                with build_opener(ProxyHandler({})).open(request, timeout=7) as response:
+                    content = response.read(32_000_001)
+                    require(len(content) <= 32_000_000 and content.startswith(b'%PDF-'), 'The original PDF could not be read.')
+            except HTTPError as error:
+                raise BillingError('The verified original is unavailable. Retry its archive in Data Vault.') from error
+            print_original(content, 'COUNTER-037 archived invoice', self)
+        except (OSError, ValueError, RuntimeError) as error:
+            message = str(error) if isinstance(error, BillingError) else 'Windows could not print the archived invoice.'
+            QMessageBox.warning(self, 'Print unavailable', message)
+        finally:
+            self.printing = False
 
     def focus(self):
         if self.isMinimized():
@@ -110,18 +190,18 @@ class Window(QMainWindow):
         self.activateWindow()
 
 
-def show_window(app, window):
+def show_window(app, window, *, fullscreen=False):
     screen = app.primaryScreen()
     if screen:
         bounds = screen.availableGeometry()
         window.resize(min(1440, bounds.width() - 24), min(900, bounds.height() - 48))
-    window.show()
+    window.showFullScreen() if fullscreen else window.show()
     result = app.exec()
     window.view.setPage(None)
     return result
 
 
-def release_desktop(app, root, documents):
+def release_desktop(app, root, documents, *, production=False):
     key = sha256(str(root).casefold().encode()).hexdigest()[:32]
     activation = f'COUNTER-037-focus-{key}'
     lock = QLockFile(str(root / 'desktop.lock'))
@@ -145,7 +225,7 @@ def release_desktop(app, root, documents):
     worker = QProcess()
     worker.setProcessEnvironment(environment)
     worker.setProgram(sys.executable)
-    worker.setArguments(['--worker', str(documents)])
+    worker.setArguments(['--worker', str(documents), *(['--production'] if production else [])])
     worker.start()
     channel = None
     try:
@@ -158,7 +238,7 @@ def release_desktop(app, root, documents):
         require(url.scheme() == 'http' and url.host() == '127.0.0.1' and url.port() > 0 and url.path() == '/',
                 'The billing engine could not open its test store. Check its database and permissions.')
         ready.close()
-        app.setWindowIcon(QIcon(str(Path(sys._MEIPASS) / 'ganesha.ico')))
+        app.setWindowIcon(QIcon(str(Path(sys._MEIPASS) / 'counter-mark.ico')))
         window = Window(documents, address, token.encode('ascii'))
 
         def activate():
@@ -171,7 +251,7 @@ def release_desktop(app, root, documents):
         activator.newConnection.connect(activate)
         if activator.hasPendingConnections():
             activate()
-        return show_window(app, window)
+        return show_window(app, window, fullscreen=True)
     finally:
         if channel:
             channel.abort()

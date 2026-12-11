@@ -1,6 +1,6 @@
 # COUNTER-037 Billing Studio
 
-COUNTER-037 is a Windows-first, offline GST billing test workspace. React, TypeScript, Vite and Material Web provide the interface. Python, Qt and SQLite handle GST, persistence and invoices. V0.9.0-rc1 is a private, standalone Windows test release. See the [installation and recovery guide](docs/windows-release-candidate.md).
+COUNTER-037 is a Windows-first, offline GST billing workspace. React, TypeScript, Vite and Material Web provide the interface. Python, Qt and SQLite handle GST, persistence and invoices. V1.0.0-rc2 is a private, standalone Windows test release. Production issuance remains gated. See the [installation and recovery guide](docs/windows-rc2-guide.md).
 
 ## Run locally
 
@@ -29,6 +29,7 @@ Products and Customers provide local catalogs and suggestions. Reports summarize
 - [Engineering notes](docs/engineering.md) cover architecture, financial contracts, environment setup, data, recovery and verification.
 - [Development history](docs/development-history.md) records milestones, branch policy and known limits.
 - [V0.9 release-candidate audit](docs/audits/V0.9-WINDOWS-RELEASE-CANDIDATE.md) records installation, migration, integrity and owner verification.
+- [V1.0 final acceptance audit](docs/audits/V1.0-FINAL-ACCEPTANCE-AUDIT.md) covers tested behavior, the recorded security findings and remaining release gates.
 - [V0.6 acceptance audit](docs/audits/V0.6-ACCEPTANCE-AUDIT.md) links to the results, defect register and GST diagnostic.
 
 Private business and test data, renderers, invoice masters, documents, generated evidence and backups stay outside Git.

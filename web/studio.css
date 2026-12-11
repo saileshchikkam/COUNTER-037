@@ -20,7 +20,7 @@ md-dialog {
   --md-dialog-container-color: var(--md-sys-color-surface-container-lowest);
 }
 .startup { display: grid; align-content: center; justify-items: center; gap: 12px; width: min(440px, 90%); min-height: 100dvh; margin: auto; text-align: center; }
-.ganesha-mark { display: block; width: 36px; aspect-ratio: 1; flex: none; background: currentColor; mask: url('./ganesha.svg') center / contain no-repeat; color: black; }
+.ganesha-mark { display: block; width: 36px; aspect-ratio: 1; flex: none; background: currentColor; mask: url('/assets/counter-mark.svg') center / contain no-repeat; color: black; }
 [data-theme='dark'] .ganesha-mark { color: white; }
 .startup .ganesha-mark { width: 76px; }
 .sr-only, .skip:not(:focus) {

@@ -1,6 +1,6 @@
 import { useDeferredValue, useEffect, useRef, useState } from 'react';
 import type { FormEvent, MouseEvent, ReactNode } from 'react';
-import { api, download, downloadFile, errorMessage, money, openPrintable, taxLabels } from './billing';
+import { api, download, downloadFile, errorMessage, isDesktop, isProduction, money, openPrintable, taxLabels } from './billing';
 import type { Invoice, Party, Preview as Page, TaxType } from './billing';
 import { Button, Dialog, Field, IconButton, Select } from './material';
 import type { SelectOption } from './material';
@@ -137,8 +137,8 @@ function RowActions({ row, busy, onAction }: { row: Row; busy: boolean; onAction
   const anchor = 'record-actions-' + row.id;
   const actions: [Action, string][] = row.status === 'draft'
     ? [['edit', 'Open draft for editing'], ['duplicate', 'Duplicate into new draft'], ['download', 'Download draft PDF'], ['delete', 'Delete draft']]
-    : [['view', 'View complete invoice'], ['download', 'Download PDF'], ['print', 'Open printable PDF'],
-      ['duplicate', 'Duplicate into new draft'], ...(row.number?.startsWith('TST/')
+    : [['view', 'View complete invoice'], ['download', 'Download PDF'], ['print', isDesktop() ? 'Print invoice' : 'Open printable PDF'],
+      ['duplicate', 'Duplicate into new draft'], ...(!isProduction() && row.number?.startsWith('TST/')
         ? [['correction', 'Create linked correction draft'], ...(row.status === 'issued' ? [['void', 'Void test invoice']] : [])] as [Action, string][]
         : [])];
   return <>
@@ -169,7 +169,7 @@ function DocumentDialog({ row, invoice, close }: { row: Row; invoice: Invoice; c
   return <Dialog title={row.number ?? 'Invoice preview'} size="document" close={close} actions={<>
     <Button onClick={close}>Close invoice</Button>
     <Button kind="outlined" disabled={!ready} onClick={() => void run(() => download(invoice))}>Download PDF</Button>
-    <Button kind="outlined" disabled={!ready} onClick={() => void run(() => openPrintable(Promise.resolve(invoice)))}>Open printable PDF</Button>
+    <Button kind="outlined" disabled={!ready} onClick={() => void run(() => openPrintable(Promise.resolve(invoice)))}>{isDesktop() ? 'Print invoice' : 'Open printable PDF'}</Button>
     <Button disabled={working} onClick={() => void run(() => downloadFile('book-xlsx', { scope: 'invoice', id: invoice.id }, 'Invoice.xlsx'))}>
       Export invoice XLSX
     </Button>
@@ -256,7 +256,8 @@ function MonthView({ year, month, navigate, openDraft, deleteDraft }: {
     });
   };
   const stateFilters: { key: keyof Filters; label: string; options: SelectOption[] }[] = [
-    { key: 'status', label: 'Status', options: [['', 'All'], ['issued', 'Issued'], ['draft', 'Draft'], ['voided', 'Voided (test)']] },
+    { key: 'status', label: 'Status', options: isProduction() ? [['', 'All'], ['issued', 'Issued'], ['draft', 'Draft']]
+      : [['', 'All'], ['issued', 'Issued'], ['draft', 'Draft'], ['voided', 'Voided (test)']] },
     { key: 'tax_type', label: 'Tax Type', options: taxOptions },
     { key: 'customer', label: 'Customer type', options: [['', 'All'], ['b2c', classifications.b2c], ['b2b', classifications.b2b]] },
     { key: 'rate', label: 'GST rate', options: [['', 'All'], ['5', 'Contains 5% products'], ['18', 'Contains 18% products']] },

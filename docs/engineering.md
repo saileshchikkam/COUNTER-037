@@ -52,6 +52,13 @@ The authoritative checkout for this installation is `D:\COUNTER-037`. Verify tha
 - Appearance stores Light, Dark or System in the local database. Text size, density and reduced animation settings persist in the development browser profile or, for installed Windows stores, in SQLite across assigned loopback ports. These preferences preserve printed document typography.
 - The development Run action owns the persistent port 3037 loopback server. The installed Windows candidate uses a separate test store and an assigned loopback port. Its WebEngine profile supplies a per-launch request token. The window flushes the draft on close and allows its worker to exit through the user-scoped local IPC channel. Per-store locks protect both the database owner and duplicate app launches. See the [Windows guide](windows-release-candidate.md) for the installer and recovery flow.
 
+## V1.0 store and desktop boundaries
+
+- Database identity separates development, candidate and production. Build approval and explicit activation are required to issue in production. The production issue path requires the configured invoice format, current issue date, ordinary-goods confirmation and an approved HSN/rate mapping. Test void and test correction remain test operations.
+- Data Vault accepts same-environment backups. An unmarked older test backup requires provenance in the store's own backup history. Production restore clears activation while preserving recorded invoice numbers and original hashes.
+- The current archive uses `Documents\2026\12 - December 2026\Invoice PDFs\11 December 2026` and `Sales Excel Sheets`. Migration copies verified files from previous calendar layouts and retains the sources. Explicit installed downloads resolve through Windows Downloads.
+- The desktop starts fullscreen, toggles with F11 and exits to maximized after Escape closes the active interaction. The native print command retrieves an authenticated checksum-verified original. Qt handles the print dialog, and the Windows spooler reports per-page drawing and job completion. Exports remain separate. See the [RC2 Windows guide](windows-rc2-guide.md).
+
 ## Private build and recovery
 
 1. Record the safe source commit SHA, Python 3.13 and Node toolchain versions, and `requirements.txt` and `package-lock.json` from that revision. Keep the build record in the private handoff with SHA-256 hashes of the owner-approved `counter/document.py` and `counter/invoice_layout.py` files. Keep a verified copy of both modules in private storage separate from Git and from the live store.

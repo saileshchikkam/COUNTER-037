@@ -1,6 +1,6 @@
 import { useRef } from 'react';
 import type { Draft, Entry, Invoice, Party, Result, TaxType } from './billing';
-import { emptyEntry, isIssued, money, taxLabels } from './billing';
+import { emptyEntry, isIssued, isProduction, money, taxLabels } from './billing';
 import { Button, Field, IconButton, Rate, Select } from './material';
 import type { SelectOption } from './material';
 import { Suggestion } from './Suggestion';
@@ -24,7 +24,7 @@ export function Editor({ record, proposedNumber, openNumbering, supplierState, s
 }) {
   const issued = isIssued(record);
   const recommended = record.supply === (issued ? record.profile.state : supplierState) ? 'intrastate' : 'interstate';
-  const taxType = record.tax_type ?? recommended;
+  const taxType = issued ? record.tax_type ?? recommended : recommended;
   const editing = !issued && record.edit_index >= 0;
   const entry = issued ? emptyEntry : { ...emptyEntry, ...record.entry };
   const changeEntry = (patch: Partial<Entry>) => update({ entry: { ...entry, ...patch } });
@@ -36,7 +36,7 @@ export function Editor({ record, proposedNumber, openNumbering, supplierState, s
   return <div className="editor-pane" id="billing-editor" tabIndex={0} role="region" aria-label="Invoice editor">
     <div className="editor-content">
       <div className="editor-title">
-        <h1>{issued ? 'Test invoice' : 'Invoice editor'}</h1>
+        <h1>{issued ? (isProduction() ? 'Invoice' : 'Test invoice') : 'Invoice editor'}</h1>
         {issued && <span className="issued-number">{record.number}</span>}
         {!issued && record.correction_of && <span className="issued-number">Linked test correction draft</span>}
         {!issued && <div className="editor-jumps">
@@ -72,24 +72,23 @@ export function Editor({ record, proposedNumber, openNumbering, supplierState, s
           <Field id="invoice-date" label="Dated" type="date" value={record.date} readOnly={issued || busy}
             onValue={date => { if (date) update({ date }); }} />
           <Select id="supply" label="Place of supply" value={record.supply} disabled={issued || busy}
-            options={states} onValue={supply => update({ supply })} />
+            options={states} onValue={supply => update({ supply, tax_type: undefined })} />
           <Select id="reverse" label="Reverse charge" value={record.reverse ? 'yes' : 'no'} disabled={issued || busy}
             options={[[ 'no', 'No' ], [ 'yes', 'Yes' ]]} onValue={reverse => update({ reverse: reverse === 'yes' })} />
         </div>
         {!issued && <small className="number-hint">Invoice number is assigned on finalization.</small>}
+        {!issued && isProduction() && <label><input type="checkbox" checked={record.transaction === 'ordinary-domestic-goods'}
+          disabled={busy} onChange={event => update({ transaction: event.currentTarget.checked ? 'ordinary-domestic-goods' : '' })} />
+          Ordinary domestic goods with the applicable place of supply confirmed</label>}
         <fieldset className="rate-options tax-type-options" disabled={issued || busy}>
           <legend>Tax Type</legend>
           <div>{(['intrastate', 'interstate'] as const).map((kind: TaxType) => <label key={kind}
             className={taxType === kind ? 'selected' : ''}>
             <md-radio name="invoice-tax-type" value={kind} checked={taxType === kind || undefined} aria-label={taxLabels[kind]}
-              disabled={issued || busy || undefined} onInput={() => update({ tax_type: kind })} />
+              disabled />
             <span>{taxLabels[kind]} ({kind === 'intrastate' ? 'Intrastate' : 'Interstate'})</span>
           </label>)}</div>
-          {!issued && <p className={taxType !== recommended ? 'field-error' : undefined}>
-            {taxType !== recommended
-              ? `Select ${taxLabels[recommended]} before finalizing this place of supply.`
-              : `Recommended for this place of supply: ${taxLabels[recommended]}.`}
-          </p>}
+          {!issued && <p>Automatically selected from the supplier state and place of supply.</p>}
         </fieldset>
       </section>
       {!issued && <section className="entry-section" aria-labelledby="product-entry">

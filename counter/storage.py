@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import shutil
 import sqlite3
+from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
 from .domain import (RATES, TEMPLATE, VERSION, BillingError, blank_profile, clean, draft_data,
@@ -15,6 +16,7 @@ from .domain import (RATES, TEMPLATE, VERSION, BillingError, blank_profile, clea
 from .catalog import remember
 from .numbering import (MAX_ORDINAL, display_format, identifier, overlapping_heads, serial_number,
                         starting_serial, validated_config)
+from .operating import CANDIDATE, DEVELOPMENT, ENVIRONMENT, PRODUCTION, PRODUCTION_TEMPLATE, check_production_issue, read_environment
 
 
 SCHEMA = 3
@@ -159,6 +161,10 @@ class Store:
     def save_profile(self, data):
         profile = profile_data(data, complete=True)
         with self.transaction():
+            if self.setting(ENVIRONMENT) == PRODUCTION:
+                previous = self.profile()
+                if any(previous[field] != profile[field] for field in ('gstin', 'state')):
+                    self.set_setting('production_activation', None)
             self.db.execute('INSERT INTO business_profiles VALUES(1,?) ON CONFLICT(id) DO UPDATE SET snapshot=excluded.snapshot',
                             (encode(profile),))
             self.audit('profile.updated')
@@ -389,6 +395,9 @@ class Store:
                 require(not any((self.root / 'invoices').glob('*/*/*.pdf')),
                         'Original PDFs survive without invoice records. Restore and reconcile numbering before issuing.')
             draft, profile, result = final_values(record, self.profile())
+            production = self.setting(ENVIRONMENT) == PRODUCTION
+            if production:
+                check_production_issue(self, draft, profile)
             previous = self.db.execute('SELECT revision,snapshot FROM drafts WHERE id=?', (key,)).fetchone()
             self.check_draft_available(key)
             self.check_draft_revision(previous, saved_revision)
@@ -400,6 +409,7 @@ class Store:
             year = financial_year(draft['date'])
             series = profile['series']
             selected = self.setting(f'invoice_style.{year}.{series}', {}).get('head')
+            require(not production or selected is not None, 'Configure and confirm production invoice numbering before issuing.')
             label = None
             if selected is not None:
                 style = self.db.execute('SELECT * FROM invoice_styles WHERE year=? AND head=?', (year, selected)).fetchone()
@@ -422,7 +432,7 @@ class Store:
                             calculation_version,template_version,business,party,supply,gross,taxable,tax,cgst,sgst,igst,display_number)
                             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
                             (key, number, year, draft['date'], created[0] if created else stamp,
-                             stamp, VERSION, TEMPLATE, encode(profile), encode(draft['party']), draft['supply'],
+                             stamp, VERSION, PRODUCTION_TEMPLATE if production else TEMPLATE, encode(profile), encode(draft['party']), draft['supply'],
                              *(totals[name] for name in ('gross', 'taxable', 'tax', 'cgst', 'sgst', 'igst')), label))
             self.db.executemany('INSERT INTO invoice_items VALUES(?,?,?,?)',
                                 [(key, i, encode(item), result['lines'][i]) for i, item in enumerate(draft['items'])])
@@ -562,8 +572,8 @@ class Store:
     def safe_document(root, name):
         require(isinstance(name, str) and re.fullmatch(r'invoices/\d{2}-\d{2}/\d{4}-\d{2}/[A-Z0-9_\-]+\.pdf', name),
                 'The backup contains an invalid document path.')
-        path = (root / name).resolve()
-        require(root in path.parents, 'The backup contains an invalid document path.')
+        path = root / name
+        require(root in path.parents and path.resolve() == path, 'The backup contains an invalid or redirected document path.')
         return path
 
     @classmethod
@@ -586,11 +596,19 @@ class Store:
             require(ready == {k: v for k, v in files.items() if k != 'counter.sqlite3'}, 'The backup document list does not match the database.')
         return manifest
 
+    def check_backup_environment(self, copy, source):
+        mode = read_environment(self.db)
+        legacy = mode if mode in (DEVELOPMENT, CANDIDATE) and self.db.execute(
+            'SELECT 1 FROM backup_history WHERE destination=?', (str(source),)).fetchone() else None
+        require(read_environment(copy, legacy=legacy) == mode, 'Open this backup in its original store environment.')
+        return mode
+
     def restore(self, directory, recovery_directory):
         source = Path(directory).resolve()
         manifest = self.validate_backup(source)
         uri = (source / 'counter.sqlite3').as_uri() + '?mode=ro&immutable=1'
         with closing(sqlite3.connect(uri, uri=True)) as copy:
+            mode = self.check_backup_environment(copy, source)
             for table in ('invoices', 'invoice_items', 'invoice_tax', 'invoice_voids', 'invoice_corrections'):
                 current = {tuple(row) for row in self.db.execute(f'SELECT * FROM {table}')}
                 select = '*, NULL' if manifest['schema'] < 3 and table == 'invoices' else '*'
@@ -620,21 +638,28 @@ class Store:
                     require(file_hash(target) == checksum, 'An existing invoice PDF conflicts with the backup. Restore into a separate data folder.')
                     continue
                 target.parent.mkdir(parents=True, exist_ok=True)
-                temporary = target.with_suffix('.restore')
+                with NamedTemporaryFile(dir=target.parent, prefix='.counter-restore-', delete=False) as output:
+                    temporary = Path(output.name)
                 try:
                     shutil.copyfile(source / name, temporary)
                     require(file_hash(temporary) == checksum, 'A backup document changed during restoration.')
-                    os.replace(temporary, target)
+                    publish_new(temporary, target)
                     installed.append(target)
                 finally:
                     temporary.unlink(missing_ok=True)
             with closing(sqlite3.connect(uri, uri=True)) as copy:
-                if manifest['schema'] < SCHEMA:
+                if manifest['schema'] < SCHEMA or mode is not None:
                     with closing(sqlite3.connect(':memory:')) as migrated:
                         copy.backup(migrated)
                         if manifest['schema'] == 1:
                             migrate_book(migrated)
-                        migrate_display(migrated)
+                        if manifest['schema'] < SCHEMA:
+                            migrate_display(migrated)
+                        if mode is not None:
+                            migrated.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', (ENVIRONMENT, encode(mode)))
+                        if mode == PRODUCTION:
+                            migrated.execute('DELETE FROM settings WHERE key=?', ('production_activation',))
+                        migrated.commit()
                         migrated.backup(self.db)
                 else:
                     copy.backup(self.db)

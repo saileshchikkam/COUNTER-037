@@ -12,15 +12,17 @@ from .domain import BillingError, require
 
 
 class Vault:
-    def __init__(self, store, primary, legacy=None):
+    def __init__(self, store, primary, legacy=None, *, environment='development'):
         self.store = store
         self.primary = primary
         self.legacy = legacy
+        self.backup_folder = {'production': 'COUNTER-037-production-backups',
+                              'candidate': 'COUNTER-037-candidate-backups'}.get(environment, 'COUNTER-037-backups')
         self.next_check = 0
 
     def secondary(self):
         value = self.store.setting('secondary_backup', '')
-        return Path(value) / 'COUNTER-037-backups' if value else None
+        return Path(value) / self.backup_folder if value else None
 
     def save_destination(self, value):
         require(isinstance(value, str) and len(value) <= 240, 'Choose an existing local backup folder.')
@@ -29,7 +31,7 @@ class Vault:
             require(path.is_absolute() and not value.startswith(('\\\\', '//')) and path.is_dir(),
                     'Choose an existing local or removable-drive folder.')
             value = str(path.resolve())
-            target = Path(value) / 'COUNTER-037-backups'
+            target = Path(value) / self.backup_folder
             protected = (self.store.root, self.primary, *((self.legacy,) if self.legacy else ()))
             require(target.resolve() == target and all(root not in (target, *target.parents) and target not in root.parents
                                                        for root in protected),

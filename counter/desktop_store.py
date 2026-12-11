@@ -13,17 +13,20 @@ from PySide6.QtCore import QLockFile
 from .documents import Documents
 from .domain import require
 from .storage import SCHEMA, Store
-from .web import TEST_SETTING, open_test_store
+from .operating import CANDIDATE, PRODUCTION, read_environment
+from .web import open_environment
 
 
 KEY = r'Software\COUNTER-037\ReleaseCandidate'
+PRODUCTION_KEY = r'Software\COUNTER-037\Production'
 VALUE = 'DataDirectory'
 ACCESS = winreg.KEY_WOW64_64KEY
 
 
-def configured_root():
+def configured_root(mode=CANDIDATE):
     try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, KEY, 0, winreg.KEY_READ | ACCESS) as key:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, PRODUCTION_KEY if mode == PRODUCTION else KEY, 0,
+                           winreg.KEY_READ | ACCESS) as key:
             value, kind = winreg.QueryValueEx(key, VALUE)
     except FileNotFoundError:
         return None
@@ -46,14 +49,14 @@ def validate_root(root, app_dir=None):
     return root
 
 
-def checked_database(root):
+def checked_database(root, mode=CANDIDATE, *, legacy=False):
     folder = root / 'Store'
     path = folder / 'counter.sqlite3'
     require(path.is_file() and path == path.resolve(),
             'The configured database is missing or redirected. Reconnect it or recover a verified backup before opening the app.')
     with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
-        require(db.execute('SELECT value FROM settings WHERE key=?', (TEST_SETTING,)).fetchone() == ('true',),
-                'This release candidate can only open an isolated test database.')
+        require(read_environment(db, legacy=CANDIDATE if legacy and mode == CANDIDATE else None) == mode,
+                'The configured database belongs to a different store environment.')
         require(db.execute('PRAGMA user_version').fetchone() == (SCHEMA,),
                 'This release candidate requires a compatible test database. Recover or migrate it separately.')
     return folder
@@ -69,25 +72,28 @@ def exclusive_store(folder):
         lock.unlock()
 
 
-def prepare_upgrade(root):
-    folder = checked_database(root)
-    with exclusive_store(folder), closing(open_test_store(folder, seed_private=False)) as store:
+def prepare_upgrade(root, mode=CANDIDATE, *, legacy=False):
+    folder = checked_database(root, mode, legacy=legacy)
+    with exclusive_store(folder), closing(open_environment(folder, mode, legacy=legacy)) as store:
         snapshot = store.backup(Documents(root).folder('Recovery Copies', create=True))
         Store.validate_backup(snapshot)
 
 
-def register(root):
+def register(root, mode=CANDIDATE):
     validate_root(root, Path(sys.executable).parent)
-    previous = configured_root()
+    previous = configured_root(mode)
+    other = configured_root(CANDIDATE if mode == PRODUCTION else PRODUCTION)
+    require(other is None or (other != root and other not in root.parents and root not in other.parents),
+            'Choose separate folders for production and release-candidate data.')
     require(previous is None or previous == root, 'Keep the configured data location. Use verified recovery to move an existing store.')
     if previous or (root / 'Store' / 'counter.sqlite3').exists():
-        checked_database(root)
-        prepare_upgrade(root)
+        prepare_upgrade(root, mode, legacy=previous == root)
     else:
         require(not root.exists() or (root.is_dir() and not any(root.iterdir())),
                 'Choose an empty folder or an existing COUNTER-037 release-candidate data folder.')
         folder = Documents(root).folder('Store', create=True)
-        with exclusive_store(folder), closing(open_test_store(folder, seed_private=False)):
+        with exclusive_store(folder), closing(open_environment(folder, mode, create=True)):
             Documents(root).ensure()
-    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, KEY, 0, winreg.KEY_SET_VALUE | ACCESS) as key:
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, PRODUCTION_KEY if mode == PRODUCTION else KEY,
+                           0, winreg.KEY_SET_VALUE | ACCESS) as key:
         winreg.SetValueEx(key, VALUE, 0, winreg.REG_SZ, str(root))

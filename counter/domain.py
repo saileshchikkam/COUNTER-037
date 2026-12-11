@@ -162,6 +162,10 @@ def draft_data(record):
     require(type(edit_index) is int and (edit_index == -1 or 0 <= edit_index < len(record['items'])),
             'Invalid product edit index.')
     options = {}
+    if record.get('transaction') is not None:
+        require(record['transaction'] in ('ordinary-domestic-goods', ''),
+                'Special, SEZ, export and reverse-charge supplies require another workflow.')
+        options['transaction'] = record['transaction']
     if record.get('tax_type') is not None:
         require(record['tax_type'] in ('intrastate', 'interstate'), 'Select a supported tax type.')
         options['tax_type'] = record['tax_type']

@@ -13,7 +13,7 @@ export type Item = Entry & { rate: RateValue };
 type Tax = { gross: string; taxable: string; tax: string; cgst: string | null; sgst: string | null; igst: string | null };
 export type Result = { totals: Tax; lines: string[]; groups: (Tax & { rate: RateValue })[] };
 type RecordBase = { id: string; date: string; supply: string; reverse: boolean; party: Party; items: Item[];
-  tax_type?: TaxType; correction_of?: string };
+  tax_type?: TaxType; correction_of?: string; transaction?: '' | 'ordinary-domestic-goods' };
 export type Draft = RecordBase & { revision: number; edit_index: number; entry: Partial<Entry> };
 export type Issued = RecordBase & { number: string; result: Result; profile: Profile; document: { status: string } };
 export type Invoice = Draft | Issued;
@@ -21,6 +21,9 @@ export type Preview = { page: number; pages: number; image: string; result: Resu
 export type Theme = 'light' | 'dark' | 'system';
 export type Initial = { profile: Profile; states: Record<string, string>; record: Invoice; theme: Theme; preview: Preview; saved: boolean;
   preferences: { supply: string; auto_pdf: boolean; start_number: number }; appearance?: Appearance };
+export const mode = () => document.querySelector<HTMLMetaElement>('meta[name="counter-mode"]')?.content;
+export const isProduction = () => mode() === 'production';
+export const isDesktop = () => mode() === 'candidate' || isProduction();
 export const emptyEntry: Entry = { description: '', hsn: '', rate: null, quantity: '', unit: '', list_price: '', price: '' };
 export const isIssued = (record: Invoice): record is Issued => 'number' in record;
 export const errorMessage = (error: unknown) => error instanceof Error ? error.message : 'The operation could not be completed.';
@@ -55,7 +58,7 @@ export async function api<T>(action: string, data: object = {}, options?: Reques
 }
 
 export async function download(record: Invoice) {
-  await downloadFile('export', record, 'COUNTER-037-TEST.pdf');
+  await downloadFile('export', record, isProduction() ? 'COUNTER-037.pdf' : 'COUNTER-037-TEST.pdf');
 }
 
 export async function downloadFile(action: string, data: object, fallback: string) {
@@ -71,6 +74,12 @@ export async function downloadFile(action: string, data: object, fallback: strin
 }
 
 export async function openPrintable(record: Promise<Invoice>) {
+  if (isDesktop()) {
+    const invoice = await record;
+    if (!isIssued(invoice)) throw Error('Select an issued invoice before printing.');
+    window.location.assign('/desktop-command/print/' + encodeURIComponent(invoice.id));
+    return;
+  }
   const tab = window.open('about:blank', '_blank');
   if (!tab) {
     await download(await record);
@@ -154,9 +163,13 @@ export function useDraft(initial: Invoice, saved: boolean, report: (error: unkno
       }
     };
     const hidden = () => { if (document.hidden && dirty()) void save(false, true); };
-    const flush = async () => {
-      document.documentElement.dataset.closeState = 'pending';
-      document.documentElement.dataset.closeState = await save() ? 'ready' : 'failed';
+    const flush = async (event: Event) => {
+      const id = (event as CustomEvent<string>).detail;
+      if (!/^[0-9a-f]{24}$/.test(id)) return;
+      const state = document.documentElement.dataset;
+      let saved: boolean;
+      do { saved = await save(); } while (saved && dirty());
+      if (state.closeState === `pending:${id}`) state.closeState = `${saved ? 'ready' : 'failed'}:${id}`;
     };
     window.addEventListener('beforeunload', unload);
     document.addEventListener('visibilitychange', hidden);

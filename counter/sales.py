@@ -6,10 +6,10 @@ from datetime import date
 from decimal import Decimal
 from io import BytesIO
 import json
-from pathlib import Path
 from hashlib import sha256
 
 from .domain import customer_type, require
+from .documents import day_label
 from .invoice_book import gst_breakdown, invoice_rows, month_records, summary
 
 
@@ -43,7 +43,8 @@ def report_brand():
     from PySide6.QtCore import QByteArray, QBuffer, QIODevice
     from PySide6.QtGui import QImage, QPainter
     from PySide6.QtSvg import QSvgRenderer
-    renderer = QSvgRenderer(str(Path(__file__).resolve().parents[1] / 'web' / 'ganesha.svg'))
+    from .branding import mark_path
+    renderer = QSvgRenderer(str(mark_path()))
     require(renderer.isValid(), 'The report logo could not be loaded.')
     image = QImage(60, 60, QImage.Format.Format_ARGB32)
     image.fill(0)
@@ -228,9 +229,9 @@ def workbook_filename(store, data):
     if scope == 'invoice':
         invoice = store.invoice(data['id'])
         require(invoice is not None, 'That issued invoice no longer exists.')
-        return f"Invoice-{invoice['number'].replace('/', '_')}.xlsx"
+        return f"Invoice-{invoice['number'].replace('/', '_')} - {day_label(low)}.xlsx"
     if scope == 'daily':
-        name = f'{low.isoformat()} - Daily Sales'
+        name = f'{day_label(low)} - Daily Sales'
     elif scope == 'range':
         if 'Annual' in title:
             name = f'{low.year} - Annual Sales'
@@ -239,7 +240,7 @@ def workbook_filename(store, data):
         else:
             name = f'{low.isoformat()} to {high.isoformat()} - Sales'
     else:
-        name = f'{low:%Y-%m} - Monthly Sales'
+        name = f'{month_name[low.month]} {low.year} - Monthly Sales'
     filters = {key: value for key, value in data.get('filters', {}).items() if value and key not in ('from', 'to')}
     if filters or scope == 'filtered':
         digest = sha256(json.dumps(data.get('filters', {}), sort_keys=True).encode()).hexdigest()[:8]

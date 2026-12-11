@@ -14,6 +14,13 @@ from .domain import require
 from .storage import file_hash, publish_new
 
 
+READABLE_LAYOUTS = (False, True, 'rc1')
+
+
+def day_label(day):
+    return f'{day.day:02d} {month_name[day.month]} {day.year}'
+
+
 class Documents:
     def __init__(self, root):
         self.root = Path(root).absolute()
@@ -32,13 +39,13 @@ class Documents:
 
     def calendar_folder(self, value, category=None, *, day=False, create=False):
         issued = date.fromisoformat(value)
-        parts = ('Documents', str(issued.year), f'{issued.month:02d} - {month_name[issued.month]}')
+        parts = ('Documents', str(issued.year), f'{issued.month:02d} - {month_name[issued.month]} {issued.year}')
         if create:
             for name in ('Invoice PDFs', 'Sales Excel Sheets'):
                 self.folder(*parts, name, create=True)
         if category:
             parts += (category,)
-        return self.folder(*parts, *((f'{issued.day:02d}',) if day else ()), create=create)
+        return self.folder(*parts, *((day_label(issued),) if day else ()), create=create)
 
     def invoice_folder(self, value, *, day=False, create=False):
         return self.calendar_folder(value, 'Invoice PDFs', day=day, create=create)
@@ -51,27 +58,35 @@ class Documents:
         name = ''.join(c for c in name if unicodedata.category(c) != 'Cf')
         name = ' '.join(name.split())[:56].strip(' .')
         suffix = f' - {name}' if name else ''
+        issued = date.fromisoformat(invoice['date'])
         if legacy:
-            issued = date.fromisoformat(invoice['date'])
-            folder = self.folder('Invoice PDFs', str(issued.year), f'{issued.month:02d} - {month_name[issued.month]}', f'{issued.day:02d}')
+            calendar = (str(issued.year), f'{issued.month:02d} - {month_name[issued.month]}')
+            parts = ('Invoice PDFs', *calendar) if legacy is True else ('Documents', *calendar, 'Invoice PDFs')
+            folder = self.folder(*parts, f'{issued.day:02d}')
         else:
             folder = self.invoice_folder(invoice['date'], day=True, create=create)
-        path = folder / f"Invoice-{number.replace('/', '_')}{suffix}.pdf"
+        label = '' if legacy else f' - {day_label(issued)}'
+        path = folder / f"Invoice-{number.replace('/', '_')}{label}{suffix}.pdf"
         require(path.resolve() == path, 'The readable PDF path is redirected.')
         return path
 
     def pdf_files(self, *, legacy=False):
-        root = self.root / ('Invoice PDFs' if legacy else 'Documents')
-        pattern = '*/*/*/Invoice-*.pdf' if legacy else '*/*/Invoice PDFs/*/Invoice-*.pdf'
-        return (path for path in root.glob(pattern) if path.is_file())
+        root = self.root / ('Invoice PDFs' if legacy is True else 'Documents')
+        pattern = '*/*/*/Invoice-*.pdf' if legacy is True else '*/*/Invoice PDFs/*/Invoice-*.pdf'
+        return (path for path in root.glob(pattern) if path.is_file() and path.resolve() == path and
+                (legacy is True or (path.parent.name.isdecimal() == (legacy == 'rc1'))))
 
     def migrate_workbooks(self):
         """Copy legacy calendar exports to their saved report period; retain every source."""
-        root = self.root / 'Invoice PDFs'
         checked = conflicts = 0
-        for source in root.glob('*/*/**/*.xlsx'):
+        mixed = self.root / 'Invoice PDFs'
+        separated = self.root / 'Documents'
+        sources = [(path, path.relative_to(mixed).parts) for path in mixed.glob('*/*/**/*.xlsx')]
+        sources.extend((path, (parts[0], parts[1], *parts[3:]))
+                       for path in separated.glob('*/*/Sales Excel Sheets/**/*.xlsx')
+                       if len(parts := path.relative_to(separated).parts) >= 4 and not parts[1].endswith(parts[0]))
+        for source, parts in sources:
             try:
-                parts = source.relative_to(root).parts
                 require(len(parts) in (3, 4) and source.resolve() == source, 'Invalid legacy workbook path.')
                 year, month = parts[:2]
                 day = parts[2] if len(parts) == 4 else '01'
@@ -80,7 +95,15 @@ class Documents:
                 folder = self.calendar_folder(value.isoformat(), 'Sales Excel Sheets', day=len(parts) == 4, create=True)
                 content = source.read_bytes()
                 # The same collision path is reused on subsequent runs.
-                self.excel(source.name, content, folder)
+                filename = source.name
+                if len(parts) == 4:
+                    if filename.startswith(f'{value.isoformat()} - Daily Sales'):
+                        filename = f'{day_label(value)}{filename[10:]}'
+                    elif filename.startswith('Invoice-'):
+                        filename = f'{source.stem} - {day_label(value)}.xlsx'
+                elif filename.startswith(f'{value:%Y-%m} - Monthly Sales'):
+                    filename = f'{month_name[value.month]} {value.year}{filename[7:]}'
+                self.excel(filename, content, folder)
                 checked += 1
             except (OSError, ValueError, RuntimeError):
                 conflicts += 1

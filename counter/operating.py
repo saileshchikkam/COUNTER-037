@@ -1,0 +1,48 @@
+"""Store identities and the production approval boundary shared by all entry points."""
+
+from datetime import date
+import json
+
+from .domain import require
+
+
+ENVIRONMENT = 'counter_environment'
+TEST_SETTING = 'phase_01b_test_data'
+DEVELOPMENT = 'development'
+CANDIDATE = 'candidate'
+PRODUCTION = 'production'
+TEST_SERIES = 'TST'
+PRODUCTION_SERIES = 'INV'
+PRODUCTION_TEMPLATE = 'v1.2-recipient-v1'
+# A reviewed release may supply a private policy keyed by the approved supplier GSTIN.
+# The standard candidate carries no approvals and cannot issue live invoices.
+PRODUCTION_POLICY = None
+
+
+def read_environment(db, *, legacy=None):
+    settings = dict(db.execute('SELECT key,value FROM settings WHERE key IN (?,?)', (ENVIRONMENT, TEST_SETTING)))
+    mode = json.loads(settings.get(ENVIRONMENT, 'null'))
+    marked_test = settings.get(TEST_SETTING) == 'true'
+    if mode is None:
+        return legacy if marked_test else None
+    require(mode in (DEVELOPMENT, CANDIDATE, PRODUCTION) and marked_test == (mode != PRODUCTION),
+            'The store environment is inconsistent. Open a verified backup in its original environment.')
+    return mode
+
+
+def production_scope(profile):
+    scope = (PRODUCTION_POLICY or {}).get(profile.get('gstin'))
+    require(scope and scope['state'] == profile.get('state'),
+            'Production issuance is locked pending owner and accountant approval.')
+    return scope
+
+
+def check_production_issue(store, draft, profile):
+    scope = production_scope(profile)
+    require(store.setting('production_activation') == [profile['gstin'], scope['revision']],
+            'Complete explicit production activation for the approved business before issuing.')
+    require(draft.get('transaction') == 'ordinary-domestic-goods',
+            'Confirm ordinary domestic goods. Special, SEZ, export and reverse-charge supplies require another workflow.')
+    require(draft['date'] == date.today().isoformat(), 'Production invoices must use the current issue date.')
+    require(all(scope['goods'].get(item['hsn']) == item['rate'] for item in draft['items']),
+            'A product HSN and rate are outside the accountant-approved scope for this business.')

@@ -140,7 +140,7 @@ def workload(root):
         assert pages[0] == 1 and min(pages[1:]) > 1
         backup = measure(samples, 'Primary backup', lambda: store.backup(root / 'backups'))
         assert len(Store.validate_backup(backup)['files']) == 4
-        with closing(Store(root / 'restored')) as destination:
+        with closing(open_test_store(root / 'restored', seed_private=False)) as destination:
             safety = measure(samples, 'Restore', lambda: destination.restore(backup, root / 'safety'))
             assert Store.validate_backup(safety)['files']
             assert reports(destination, args) == report

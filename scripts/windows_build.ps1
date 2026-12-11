@@ -18,22 +18,34 @@ Push-Location $Project
 try {
     & npm.cmd run build
     if ($LASTEXITCODE) { throw 'Frontend build failed.' }
-    $icon = Join-Path $OutputDirectory 'ganesha.ico'
+    $icon = Join-Path $OutputDirectory 'counter-mark.ico'
     @'
-import sys
-from PySide6.QtCore import Qt
+import struct, sys
+from PySide6.QtCore import QBuffer, QIODevice, Qt
 from PySide6.QtGui import QGuiApplication, QImage, QPainter
 from PySide6.QtSvg import QSvgRenderer
 app = QGuiApplication([])
-image = QImage(256, 256, QImage.Format.Format_ARGB32)
-image.fill(Qt.GlobalColor.transparent)
-renderer = QSvgRenderer('web/ganesha.svg')
+renderer = QSvgRenderer('web/counter-mark.svg')
 if not renderer.isValid():
     raise SystemExit(1)
-with QPainter(image) as painter:
-    renderer.render(painter)
-if not image.save(sys.argv[1], 'ICO'):
-    raise SystemExit(1)
+sizes = (16, 20, 24, 32, 40, 48, 64, 128, 256)
+offset = 6 + 16 * len(sizes)
+entries, images = [], []
+for size in sizes:
+    image = QImage(size, size, QImage.Format.Format_ARGB32)
+    image.fill(Qt.GlobalColor.transparent)
+    with QPainter(image) as painter:
+        renderer.render(painter)
+    buffer = QBuffer()
+    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+    if not image.save(buffer, 'PNG'):
+        raise SystemExit(1)
+    data = bytes(buffer.data())
+    entries.append(struct.pack('<BBBBHHII', size % 256, size % 256, 0, 0, 1, 32, len(data), offset))
+    images.append(data)
+    offset += len(data)
+with open(sys.argv[1], 'wb') as output:
+    output.write(struct.pack('<HHH', 0, 1, len(sizes)) + b''.join(entries + images))
 '@ | & $Python -B - $icon
     if ($LASTEXITCODE) { throw 'Icon compilation failed.' }
 
@@ -41,7 +53,7 @@ if not image.save(sys.argv[1], 'ICO'):
         --paths $Project --distpath (Join-Path $OutputDirectory 'app') --workpath (Join-Path $OutputDirectory 'work') `
         --specpath $OutputDirectory --icon $icon --version-file (Join-Path $Project 'scripts/windows_version.txt') `
         --add-data "$Project/dist:dist" --add-data "$Project/counter/assets:counter/assets" --add-data "$icon;." `
-        --add-data "$Project/web/ganesha.svg:web" `
+        --add-data "$Project/web/counter-mark.svg:web" `
         --add-data "$Project/docs/windows-third-party-notices.md:licenses" --add-data "$Project/web/fonts/GoogleSansFlex-OFL.txt:licenses" `
         --add-data "$Project/web/fonts/GoogleSansFlex-TRADEMARKS.txt:licenses" --exclude-module tkinter scripts/windows_entry.py
     if ($LASTEXITCODE) { throw 'PyInstaller build failed.' }
@@ -65,7 +77,7 @@ if not image.save(sys.argv[1], 'ICO'):
     }
     & $Compiler /Q ("/DAppFiles=$app") ("/DSetupIcon=$icon") ("/O$OutputDirectory") scripts/windows_setup.iss
     if ($LASTEXITCODE) { throw 'Installer compilation failed.' }
-    $installer = Join-Path $OutputDirectory 'COUNTER-037-Setup-v0.9.0-rc1-x64.exe'
+    $installer = Join-Path $OutputDirectory 'COUNTER-037-Setup-v1.0.0-rc2-x64.exe'
     $hash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
     "$hash  $(Split-Path -Leaf $installer)" | Set-Content -LiteralPath (Join-Path $OutputDirectory 'SHA256SUMS.txt') -Encoding ascii
     Get-Item -LiteralPath $installer | Select-Object FullName, Length

@@ -17,6 +17,7 @@ V0.6 was developed on `codex/v0.6`, building on the original stable baseline at 
 - **V0.8C** applies Soft Precision across the existing pages, adds persistent Appearance controls and simplifies numbering presentation. See the [visual and regression audit](audits/V0.8C-SOFT-PRECISION.md).
 - **V0.8D** restricts automatic suggestions to product description and HSN, exposes all Invoice Book filters, and adds searchable PDF copies and calendar filing for redesigned workbooks. See the [usability and document audit](audits/V0.8D-EVERYDAY-USABILITY.md).
 - **V0.9** separates monthly PDFs and workbooks with checksum-verified legacy copying. The private Windows release uses the same browser frontend, a local Qt WebEngine window, and an installer that preserves isolated test data. See the [Windows guide](windows-release-candidate.md) and [acceptance audit](audits/V0.9-WINDOWS-RELEASE-CANDIDATE.md).
+- **V1.0 RC2** introduces separate authenticated production and candidate stores, gated activation, automatic GST selection, explicit calendar paths, and fullscreen Windows printing from archived originals. The neutral candidate and private development preview reuse the same billing code. See the [RC2 guide](windows-rc2-guide.md) and [acceptance audit](audits/V1.0-FINAL-ACCEPTANCE-AUDIT.md).
 
 ## V0.6 verification and open items
 

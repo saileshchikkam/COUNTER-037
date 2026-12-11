@@ -1,4 +1,5 @@
 import contextlib
+from datetime import date
 from http.client import HTTPResponse
 from io import BytesIO
 import json
@@ -18,7 +19,8 @@ from PySide6.QtWidgets import QApplication
 from counter.domain import BillingError
 from counter.fonts import load_fonts
 from counter.storage import Store
-from counter.web import Billing, Handler, TEST_SETTING, open_test_store
+from counter.web import Billing, Handler, TEST_SETTING, open_environment, open_test_store
+from counter.operating import CANDIDATE, PRODUCTION, PRODUCTION_TEMPLATE
 
 
 PROFILE = dict(name='Example Sporting Goods', gstin='37AAAAA0000A1Z0', state='37', series='TST',
@@ -275,7 +277,8 @@ class WebTests(unittest.TestCase):
             self.assertEqual(self.call('api/export', result['record'])[0].status, 422)
         invoice = self.store.invoice(draft['id'])
         readable = self.billing.documents.pdf_path(invoice, include_name=True)
-        self.assertEqual(readable.parts[-5:], ('2026', '12 - December', 'Invoice PDFs', '10', 'Invoice-TST_26-27_00350 - Example School Sports Club.pdf'))
+        self.assertEqual(readable.parts[-5:], ('2026', '12 - December 2026', 'Invoice PDFs', '10 December 2026',
+                                              'Invoice-TST_26-27_00350 - 10 December 2026 - Example School Sports Club.pdf'))
         self.assertFalse(readable.exists())
         self.api('vault-archive-retry')
         original = self.store.archived_document(invoice)
@@ -293,11 +296,11 @@ class WebTests(unittest.TestCase):
         invoice = self.api('finalize', {**self.draft(), 'date': '2026-12-10'})['record']
         download = self.api('book-xlsx', {'scope': 'invoice', 'id': invoice['id'], 'save_copy': True})
         month = self.billing.documents.calendar_folder('2026-12-10', 'Sales Excel Sheets')
-        folder = month / '10'
+        folder = month / '10 December 2026'
         report, = folder.glob('*.xlsx')
         self.assertEqual(report.read_bytes(), download)
-        for scope, destination, name, filters in (('month', month, '2026-12 - Monthly Sales.xlsx', {}),
-                                    ('daily', folder, '2026-12-10 - Daily Sales.xlsx', {'from': '2026-12-10', 'to': '2026-12-10'}),
+        for scope, destination, name, filters in (('month', month, 'December 2026 - Monthly Sales.xlsx', {}),
+                                    ('daily', folder, '10 December 2026 - Daily Sales.xlsx', {'from': '2026-12-10', 'to': '2026-12-10'}),
                                     ('range', self.billing.documents.folder('Excel Reports','Date Ranges'), '2026-12-10 to 2027-01-01 - Sales.xlsx',
                                      {'from': '2026-12-10', 'to': '2027-01-01'})):
             data = self.api('book-xlsx', {'scope': scope, 'year': 2026, 'month': 12, 'filters': filters, 'save_copy': True})
@@ -308,7 +311,7 @@ class WebTests(unittest.TestCase):
                 self.api('vault-open', {'kind': kind, 'path': str(self.root)})
                 self.assertTrue(launch.call_args.args[0].is_relative_to(self.billing.documents.root))
             self.api('vault-open', {'kind': 'period', 'period': '2026-12'})
-            self.assertEqual(launch.call_args.args[0].name, '12 - December')
+            self.assertEqual(launch.call_args.args[0].name, '12 - December 2026')
             self.api('vault-open', {'kind': 'document', 'id': invoice['id']})
             self.assertEqual(launch.call_args.args[0], self.billing.documents.invoice_folder('2026-12-10', day=True))
             launch.reset_mock()
@@ -320,7 +323,7 @@ class WebTests(unittest.TestCase):
         for period, first, last, folder, filename in (
             ('calendar', '2026-01-01', '2026-12-31', ('Excel Reports', '2026'), '2026 - Annual Sales.xlsx'),
             ('financial', '2026-04-01', '2027-03-31', ('Excel Reports', 'FY 2026-27'), '2026-27 - Financial Year Sales.xlsx'),
-            ('range', '2026-12-02', '2026-12-05', ('Documents', '2026', '12 - December', 'Sales Excel Sheets'), '2026-12-02 to 2026-12-05 - Sales.xlsx'),
+            ('range', '2026-12-02', '2026-12-05', ('Documents', '2026', '12 - December 2026', 'Sales Excel Sheets'), '2026-12-02 to 2026-12-05 - Sales.xlsx'),
         ):
             result = self.api('book-xlsx', {'year': 2026, 'month': 12, 'scope': 'range', 'report_period': period,
                                           'filters': {'from': first, 'to': last}})
@@ -337,8 +340,8 @@ class WebTests(unittest.TestCase):
         new_pdf.rename(legacy_pdf)
         workbook = self.api('book-xlsx', {'scope': 'invoice', 'id': issued['id']})
         month = documents.calendar_folder('2026-12-10', 'Sales Excel Sheets')
-        current, = (month / '10').glob('*.xlsx')
-        legacy_book = legacy_pdf.with_name(current.name)
+        current, = (month / '10 December 2026').glob('*.xlsx')
+        legacy_book = legacy_pdf.with_name(current.name.replace(' - 10 December 2026', ''))
         current.rename(legacy_book)
         current.write_bytes(b'different existing workbook')
         self.assertEqual(self.billing.migrate_readable(), (1, 1, 0))
@@ -373,13 +376,97 @@ class WebTests(unittest.TestCase):
         with contextlib.closing(open_test_store(self.root, seed_private=False)) as reopened:
             self.assertEqual(Billing(reopened, document_root).initialize()['appearance'], value)
 
+    def test_production_gate_and_cross_environment_restore(self):
+        parent = self.root.parent
+        backup = self.store.backup(parent / 'Development backups')
+        with contextlib.closing(open_environment(parent / 'production', PRODUCTION, create=True)) as production:
+            with self.assertRaisesRegex(BillingError, 'different store environment'):
+                open_test_store(production.root)
+            with self.assertRaisesRegex(BillingError, 'original store environment'):
+                production.restore(backup, parent / 'Recovery')
+            prod_backup = production.backup(parent / 'Production backups')
+            with self.assertRaisesRegex(BillingError, 'original store environment'):
+                self.store.restore(prod_backup, parent / 'Recovery')
+            self.server.billing = Billing(production, parent / 'Production documents')
+            profile = self.api('profile', PROFILE)
+            self.assertEqual(profile['series'], 'INV')
+            self.assertFalse(self.store.setting('production_activation'))
+            self.assertEqual(self.call('api/activate-production', {'confirmed': True})[0].status, 422)
+            draft = {**self.draft(), 'transaction': 'ordinary-domestic-goods'}
+            self.api('save', {**draft, 'base_revision': 0})
+            self.assertEqual(self.call('api/finalize', {**draft, 'saved_revision': draft['revision']})[0].status, 422)
+            self.assertFalse(production.recent_invoices())
+            self.assertEqual(self.call('api/save', {**draft, 'transaction': 'SEZ', 'base_revision': 1})[0].status, 422)
+        with contextlib.closing(open_environment(parent / 'candidate', CANDIDATE, create=True)) as candidate:
+            with self.assertRaisesRegex(BillingError, 'different store environment'):
+                open_test_store(candidate.root)
+            with self.assertRaisesRegex(BillingError, 'original store environment'):
+                candidate.restore(backup, parent / 'Recovery')
+
+    def test_approved_synthetic_production_uses_configured_number_and_versioned_original(self):
+        parent = self.root.parent
+        today = date.today()
+        year = today.year - (today.month < 4)
+        with contextlib.closing(open_environment(parent / 'production', PRODUCTION, create=True)) as production:
+            self.server.billing = Billing(production, parent / 'Production documents')
+            profile = self.api('profile', PROFILE)
+            policy = {profile['gstin']: {'state': profile['state'], 'revision': 'synthetic-test', 'goods': {'9506': 18}}}
+            with patch('counter.operating.PRODUCTION_POLICY', policy):
+                self.api('activate-production', {'confirmed': True})
+                self.api('numbering-save', self.custom_numbering(year, 45))
+                draft = {**self.draft(), 'date': today.isoformat(), 'transaction': 'ordinary-domestic-goods',
+                         'items': [item('1', '118', 18)]}
+                self.api('save', {**draft, 'base_revision': 0})
+                response, result = self.call('api/finalize', {**draft, 'saved_revision': draft['revision']})
+                self.assertEqual(response.status, 200, result)
+                issued = result['record']
+                self.assertEqual(issued['number'], '045')
+                self.assertEqual(issued['template_version'], PRODUCTION_TEMPLATE)
+                body = self.pdf_text(self.api('export', issued))
+                self.assertIn('ORIGINAL FOR RECIPIENT', body)
+                self.assertNotIn('TEST DOCUMENT', body)
+                self.assertEqual(issued['result']['totals']['tax'], '1800')
+                self.assertIn('DRAFT', self.pdf_text(self.api('export', draft)))
+
+    def test_print_only_retrieves_verified_original_and_handles_spooler_results(self):
+        from PySide6.QtPrintSupport import QPrinter
+        from counter.native_print import print_original
+        issued = self.api('finalize', self.draft())['record']
+        original = self.store.archived_document(self.store.invoice(issued['id']))
+        self.assertEqual(self.call('api/desktop-print', {'id': issued['id']})[0].status, 422)
+        self.server.desktop_token = b'fixture-secret'
+        response, content = self.call('api/desktop-print', {'id': issued['id']}, token='fixture-secret')
+        self.assertEqual(response.status, 200)
+        self.assertEqual(content, original.read_bytes())
+        self.assertEqual(self.call('api/desktop-print', {'id': '../../'}, token='fixture-secret')[0].status, 422)
+        with patch('counter.native_print.QPrinterInfo.availablePrinters', return_value=[]):
+            with self.assertRaisesRegex(BillingError, 'no available printer'):
+                print_original(content, 'Fixture')
+        output = self.root / 'spooler.pdf'
+        printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+        printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
+        printer.setOutputFileName(str(output))
+        with patch('counter.native_print.QPrintDialog') as dialog:
+            dialog.return_value.exec.return_value = 0
+            self.assertFalse(print_original(content, 'Fixture', printer=printer))
+        self.assertFalse(output.exists())
+        self.assertTrue(print_original(content, 'Fixture', printer=printer, show_dialog=False))
+        pdf = QPdfDocument()
+        try:
+            self.assertEqual(pdf.load(str(output)), QPdfDocument.Error.None_)
+            self.assertEqual(pdf.pageCount(), 1)
+            self.assertAlmostEqual(pdf.pagePointSize(0).height(), 842, delta=1)
+        finally:
+            pdf.close()
+        self.assertEqual(len(self.store.recent_invoices()), 1)
+
     def test_search_filing_and_privacy_preserve_the_canonical_original(self):
         entry = {**self.draft(), 'date': '2026-12-05', 'party': {**PARTY, 'name': 'Māyā / <Club>'}}
         issued = self.api('finalize', entry)['record']
         stored = self.store.invoice(issued['id'])
         named = self.billing.documents.pdf_path(stored, include_name=True)
         original = self.store.archived_document(stored)
-        self.assertEqual(named.parent.name, '05')
+        self.assertEqual(named.parent.name, '05 December 2026')
         self.assertTrue(named.name.endswith(' - Māyā Club.pdf'))
         for query in (issued['number'], 'māyā', '2026-12', '2026-12-05'):
             self.assertEqual(self.api('vault-search', {'query': query})[0]['id'], issued['id'])
@@ -511,7 +598,7 @@ class WebTests(unittest.TestCase):
         with contextlib.closing(Store(old_root)) as original:
             original.save_profile(PROFILE)
             original.save_draft(self.draft())
-        with self.assertRaisesRegex(BillingError, 'testing directory'):
+        with self.assertRaisesRegex(BillingError, 'different store environment'):
             open_test_store(old_root)
         with contextlib.closing(Store(old_root)) as compatible:
             self.assertEqual(len(compatible.initial_draft()['items']), 2)
@@ -529,17 +616,18 @@ class WebTests(unittest.TestCase):
         self.api('save', draft)
         self.assertEqual(self.api('initialize')['record']['tax_type'], 'interstate')
         preview = self.api('preview', {'record': draft, 'page': 0})['result']['totals']
-        self.assertEqual((preview['gross'], preview['taxable'], preview['igst']), ('200000', '179984', '20016'))
-        self.assertIsNone(preview['cgst'])
+        self.assertEqual((preview['gross'], preview['taxable'], preview['cgst']), ('200000', '179984', '10008'))
+        self.assertIsNone(preview['igst'])
         response, failure = self.call('api/finalize', {**draft, 'saved_revision': draft['revision']})
         self.assertEqual(response.status, 422)
         self.assertIn('Select CGST + SGST', failure['error'])
         self.assertIsNone(self.store.invoice(draft['id']))
-        updated = {**draft, 'revision': 2, 'supply': '33'}
-        self.assertEqual(self.api('validate', updated)['totals'], preview)
+        updated = {**draft, 'revision': 2, 'supply': '33', 'tax_type': None}
+        interstate = self.api('preview', {'record': updated, 'page': 0})['result']['totals']
+        self.assertEqual(self.api('validate', updated)['totals'], interstate)
         issued = self.api('finalize', updated)['record']
         self.assertEqual(issued['tax_type'], 'interstate')
-        self.assertEqual(issued['result']['totals'], preview)
+        self.assertEqual(issued['result']['totals'], interstate)
         self.assertIn('IGST', self.pdf_text(self.api('export', issued)))
 
     def test_book_uses_invoice_dates_and_keeps_financial_year_numbering(self):
@@ -754,14 +842,14 @@ class WebTests(unittest.TestCase):
         december = self.store.finalize({**self.draft(), 'date': '2026-12-01'})
         params = {'year': year, 'month': month}
         self.assertEqual(self.api('book-month', {**params, 'page': 2})['days'][0]['issued_count'], 52)
-        cases = [({}, 52, '2026-11 - Monthly Sales.xlsx', 10),
+        cases = [({}, 52, 'November 2026 - Monthly Sales.xlsx', 10),
                  ({'scope': 'daily', 'filters': {'from': '2026-11-30', 'to': '2026-11-30'}}, 52,
-                  '2026-11-30 - Daily Sales.xlsx', 10),
+                  '30 November 2026 - Daily Sales.xlsx', 10),
                  ({'scope': 'range', 'filters': {'from': '2026-11-30', 'to': '2026-12-01'}}, 53,
                   '2026-11-30 to 2026-12-01 - Sales.xlsx', 10),
-                 ({'scope': 'filtered', 'filters': {'rate': '18'}}, 52, '2026-11 - Monthly Sales - Filtered ', 10),
+                 ({'scope': 'filtered', 'filters': {'rate': '18'}}, 52, 'November 2026 - Monthly Sales - Filtered ', 10),
                  ({'scope': 'invoice', 'id': december['id']}, 1,
-                  "Invoice-" + december['number'].replace('/', '_') + '.xlsx', 3)]
+                  "Invoice-" + december['number'].replace('/', '_') + ' - 01 December 2026.xlsx', 3)]
         ns = {'s': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'}
         for scope, invoice_count, name, sheets in cases:
             with self.subTest(name=name):

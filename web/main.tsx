@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { createRoot } from 'react-dom/client';
-import { api, download, emptyEntry, errorMessage, isIssued, money, useDraft } from './billing';
+import { api, download, emptyEntry, errorMessage, isDesktop, isIssued, isProduction, money, openPrintable, useDraft } from './billing';
 import type { Draft, Initial, Invoice, Issued, Item, Preview as Page, Profile, Result, Theme } from './billing';
 import { Button, Dialog, Field, IconButton, Select } from './material';
 import type { SelectOption } from './material';
@@ -21,6 +21,7 @@ type Choice = { id?: string | null; title: string; detail?: string; choose: () =
 type Modal =
   | { type: 'choices'; title: string; choices: Choice[]; search: string; empty: string }
   | { type: 'profile' }
+  | { type: 'activation' }
   | { type: 'new' }
   | { type: 'issue' };
 
@@ -61,7 +62,7 @@ function ProfileDialog({ profile, states, busy, close, save }: {
         onValue={value => setDraft(previous => ({ ...previous, [key]: value }))} />)}
       <Select label="Supplier state" value={draft.state} options={states}
         onValue={state => setDraft(previous => ({ ...previous, state }))} />
-      <Field label="Test invoice series" value="TST" readOnly />
+      {!isProduction() && <Field label="Test invoice series" value="TST" readOnly />}
     </div>
     {error && <p className="field-error" role="alert">{error}</p>}
   </Dialog>;
@@ -91,7 +92,7 @@ function BillingBar({ record, result, status, busy, save, exportPdf, issue }: {
       <div className="bill-actions">
         {!issued && <Button icon="save" disabled={busy} onClick={save}>Save draft</Button>}
         <Button kind="outlined" icon="download" disabled={busy} onClick={exportPdf}>Export PDF</Button>
-        <Button kind="filled" icon="print" disabled={busy} onClick={issue}>{issued ? 'Open printable PDF' : 'Finalize and Print'}</Button>
+        <Button kind="filled" icon="print" disabled={busy} onClick={issue}>{issued ? (isDesktop() ? 'Print invoice' : 'Open printable PDF') : 'Finalize and Print'}</Button>
       </div>
     </div>
   </footer>;
@@ -131,6 +132,9 @@ function Studio({ initial }: { initial: Initial }) {
   const report = useCallback((error: unknown) => setNotice({ text: errorMessage(error), error: true }), []);
   const draft = useDraft(initial.record, initial.saved, report);
   const { record } = draft;
+  useEffect(() => {
+    if (!isIssued(record) && record.tax_type !== undefined) draft.update({ tax_type: undefined });
+  }, [record, draft.update]);
   const [entryError, setEntryError] = useState<string>();
   const [pageNumber, setPageNumber] = useState(0);
   const [page, setPage] = useState<Page | undefined>(initial.preview);
@@ -348,10 +352,14 @@ function Studio({ initial }: { initial: Initial }) {
   const save = () => void run(async () => { if (await draft.save(true)) inform('Draft saved.'); });
   const exportPdf = () => void run(async () => {
     await download(draft.current.current);
-    inform('Test PDF exported.');
+    inform(isProduction() ? 'PDF exported.' : 'Test PDF exported.');
   });
   const print = () => {
-    if (issued) { exportPdf(); return; }
+    if (issued) {
+      if (isDesktop()) void run(() => openPrintable(Promise.resolve(draft.current.current)));
+      else exportPdf();
+      return;
+    }
     void run(async () => {
       await api<Result>('validate', activeDraft());
       setModal({ type: 'issue' });
@@ -363,9 +371,11 @@ function Studio({ initial }: { initial: Initial }) {
       ...activeDraft(), saved_revision: draft.savedRevision(),
     });
     load(response.record);
+    if (isDesktop() && response.record.document.status === 'ready') await openPrintable(Promise.resolve(response.record));
     if (response.warning) { report(Error(response.warning)); return; }
-    if (preferences.auto_pdf) await download(response.record);
-    inform(preferences.auto_pdf ? 'Test invoice finalized. Printable PDF exported.' : 'Test invoice finalized and archived.');
+    if (!isDesktop() && preferences.auto_pdf) await download(response.record);
+    inform(isProduction() ? 'Invoice finalized successfully.' : isDesktop() || !preferences.auto_pdf
+      ? 'Test invoice finalized and archived.' : 'Test invoice finalized. Printable PDF exported.');
   });
   const restoreVault = async (name: string) => {
     if (!await draft.save()) throw Error('Save the active draft before restoring.');
@@ -432,6 +442,7 @@ function Studio({ initial }: { initial: Initial }) {
       : path === '/products' || path === '/customers' ? <CatalogPage key={path} kind={path === '/products' ? 'products' : 'customers'} navigate={navigate} />
       : path === '/reports' ? <ReportsPage />
       : path === '/settings' ? <SettingsPage profile={profile} editProfile={() => setModal({ type: 'profile' })}
+          activateProduction={() => setModal({ type: 'activation' })}
           section={section} restore={restoreVault} preferences={preferences} changePreferences={setPreferences}
           states={states} theme={theme} changeTheme={changeTheme} appearance={appearance} changeAppearance={changeAppearance} navigate={navigate} />
       : <>
@@ -457,7 +468,8 @@ function Studio({ initial }: { initial: Initial }) {
         }}><span /></div>
       <Preview page={page} loading={drawing} changePage={setPageNumber} expanded={expanded} expand={togglePreview} />
     </main>
-    <BillingBar record={record} result={issued ? record.result : page?.result} status={statusLabel[draft.status]} busy={busy}
+    <BillingBar record={record} result={issued ? record.result : page?.result}
+      status={isProduction() && issued ? 'Invoice finalized successfully' : statusLabel[draft.status]} busy={busy}
       save={save} exportPdf={exportPdf} issue={print} />
     </>}
     {notice && <div className={'notice' + (notice.error ? ' notice-error' : '')} role={notice.error ? 'alert' : 'status'}>
@@ -466,15 +478,22 @@ function Studio({ initial }: { initial: Initial }) {
     {modal?.type === 'choices' && <Dialog title={modal.title} close={close}><Choices modal={modal} /></Dialog>}
     {modal?.type === 'profile' && <ProfileDialog profile={profile} states={states} busy={busy} close={close}
       save={value => run(async () => { setProfile(await api<Profile>('profile', value)); close(); inform('Business profile saved.'); })} />}
+    {modal?.type === 'activation' && <Dialog title="Activate production billing?" close={close} actions={<>
+      <Button onClick={close} disabled={busy}>Cancel</Button>
+      <Button kind="filled" disabled={busy} onClick={() => void run(async () => {
+        await api('activate-production', { confirmed: true }); close(); inform('Production billing activated for the approved scope.');
+      })}>Confirm activation</Button>
+    </>}><p>Confirm that the owner and accountant approved this business, invoice format and transaction scope.</p></Dialog>}
     {modal?.type === 'new' && <Dialog title="Start a new invoice?" close={close} actions={<>
       <Button onClick={close} disabled={busy}>Cancel</Button>
       <Button onClick={() => startNew('discard')} disabled={busy}>Discard draft</Button>
       <Button kind="filled" onClick={() => startNew('save')} disabled={busy}>Save and start new</Button>
     </>}><p>Save this draft to reopen it later, or discard it and begin a new invoice.</p></Dialog>}
-    {modal?.type === 'issue' && <Dialog title="Finalize test invoice?" close={close} actions={<>
+    {modal?.type === 'issue' && <Dialog title={isProduction() ? 'Finalize invoice?' : 'Finalize test invoice?'} close={close} actions={<>
       <Button onClick={close} disabled={busy}>Cancel</Button>
-      <Button kind="filled" onClick={finalize} disabled={busy}>{preferences.auto_pdf ? 'Finalize and export' : 'Finalize invoice'}</Button>
-    </>}><p>{preferences.auto_pdf ? 'Assign a TST invoice number and download a printable PDF.' : 'Assign a TST invoice number and archive the PDF.'}</p></Dialog>}
+      <Button kind="filled" onClick={finalize} disabled={busy}>{isDesktop() ? 'Finalize and print' : preferences.auto_pdf ? 'Finalize and export' : 'Finalize invoice'}</Button>
+    </>}><p>{isDesktop() ? 'Assign the invoice number and archive the original before opening the print dialog.'
+      : preferences.auto_pdf ? 'Assign a TST invoice number and download a printable PDF.' : 'Assign a TST invoice number and archive the PDF.'}</p></Dialog>}
   </div>;
 }
 
@@ -485,6 +504,20 @@ function App() {
   const [elapsed, setElapsed] = useState(0);
   const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState('');
+  useEffect(() => {
+    if (!isDesktop()) return;
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.repeat) return;
+      const active = 'md-dialog[open], md-menu[open], .document-pane.expanded, [aria-expanded="true"]';
+      const interaction = document.querySelector(active) || event.composedPath().some(target =>
+        target instanceof HTMLElement && (target.matches(active) || target.shadowRoot?.querySelector(active)));
+      if (!interaction) window.setTimeout(() => {
+        if (!event.defaultPrevented) window.location.assign('/desktop-command/windowed');
+      }, 0);
+    };
+    window.addEventListener('keydown', escape, true);
+    return () => window.removeEventListener('keydown', escape, true);
+  }, []);
   useEffect(() => {
     const controller = new AbortController();
     const deadline = window.setTimeout(() => { controller.abort(); setError('The local workspace took too long to open. Check that Billing Studio is running and try again.'); }, 15000);

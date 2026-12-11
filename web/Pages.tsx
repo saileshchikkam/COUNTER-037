@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, downloadFile, errorMessage, money, openPrintable } from './billing';
+import { api, downloadFile, errorMessage, isDesktop, isProduction, money, openPrintable } from './billing';
 import type { Invoice, Profile, Theme } from './billing';
 import type { Appearance } from './appearance';
 import { Button, Dialog, Field, Icon, Select } from './material';
@@ -342,7 +342,7 @@ export function VaultPage({ restore, navigate }: { restore: (name: string) => Pr
           <Button disabled={operation.busy} onClick={() => { operation.clear(); setConfirm(row.name); }}>Restore</Button>
         </div></td></tr>)}</tbody></table></div> : <p>No backups yet.</p>}</section>
     </>}
-    {confirm && <Dialog title="Restore this test backup?" close={() => setConfirm(undefined)} actions={<>
+    {confirm && <Dialog title={isProduction() ? 'Restore this backup?' : 'Restore this test backup?'} close={() => setConfirm(undefined)} actions={<>
       <Button disabled={operation.busy} onClick={() => setConfirm(undefined)}>Cancel</Button>
       <Button kind="filled" disabled={operation.busy} onClick={() => execute(async () => {
         await restore(confirm); setConfirm(undefined); setStatus('Test backup restored. Recovery copy saved.');
@@ -359,9 +359,9 @@ const settingsGroups = [
   ['', [['about', 'About COUNTER-037', 'right']]],
 ] as const;
 
-export function SettingsPage({ section, restore, profile, editProfile, preferences, changePreferences, states, theme, changeTheme, appearance, changeAppearance, navigate }: {
+export function SettingsPage({ section, restore, profile, editProfile, activateProduction, preferences, changePreferences, states, theme, changeTheme, appearance, changeAppearance, navigate }: {
   section?: string; restore: (name: string) => Promise<void>;
-  profile: Profile; editProfile: () => void; preferences: Preferences; changePreferences: (values: Preferences) => void;
+  profile: Profile; editProfile: () => void; activateProduction: () => void; preferences: Preferences; changePreferences: (values: Preferences) => void;
   states: SelectOption[]; theme: Theme; changeTheme: (theme: Theme) => void; navigate: (path: string) => void;
   appearance: Appearance; changeAppearance: (value: Appearance) => void;
 }) {
@@ -377,23 +377,23 @@ export function SettingsPage({ section, restore, profile, editProfile, preferenc
         <a key={id} href={'/settings#' + id} aria-current={id === selected ? 'location' : undefined}
           onClick={event => { if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
             event.preventDefault(); navigate('/settings#' + id); } }}>
-          <Icon name={icon} />{label}</a>)}{!group && <small>V0.8D</small>}</div>)}</nav>
+          <Icon name={icon} />{label}</a>)}{!group && <small>V1.0 RC2</small>}</div>)}</nav>
       <div className="settings-panel" key={selected}>
     {selected === 'profile' && <section><div className="utility-heading"><h2>Business Profile</h2>
       <Button kind="outlined" onClick={editProfile}>Edit business</Button></div>
       <h3>{profile.name || 'Business profile required'}</h3><dl className="profile-summary">
       {([['GSTIN', profile.gstin], ['Address', profile.address], ['Phone', profile.phone], ['Bank details', profile.bank], ['Terms', profile.terms]] as const)
         .filter(([, value]) => value).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
-      </dl></section>}
+      </dl>{isProduction() && <Button kind="outlined" onClick={activateProduction}>Activate approved production billing</Button>}</section>}
     {selected === 'printing' && <section><h2>Invoice and Printing</h2>
       <div className="preference-row printing-row"><span>Default place of supply</span>
         <Select label="Default place of supply" value={values.supply} options={[[ '', 'Use supplier state' ], ...states]}
           onValue={supply => setValues({ ...values, supply })} />
-      </div><div className="preference-row printing-row"><span>PDF after finalization</span>
+      </div>{!isDesktop() && <div className="preference-row printing-row"><span>PDF after finalization</span>
         <Select label="PDF after finalization" value={values.auto_pdf ? 'auto' : 'manual'}
           options={[[ 'auto', 'Download printable PDF' ], [ 'manual', 'Archive and download on demand' ]]}
           onValue={value => setValues({ ...values, auto_pdf: value === 'auto' })} />
-      </div>
+      </div>}
         <Button kind="filled" disabled={operation.busy} onClick={() => void operation.run(async () => {
           setFeedback(''); changePreferences(await api('preferences-save', values));
           setFeedback('Invoice preferences saved.');
@@ -421,9 +421,10 @@ export function SettingsPage({ section, restore, profile, editProfile, preferenc
       <h3>Product entry</h3><dl className="shortcuts"><dt>Add or update product</dt><dd><kbd>Ctrl</kbd> + <kbd>Enter</kbd></dd></dl>
       <h3>Saving and finalization</h3><dl className="shortcuts"><dt>Save draft</dt><dd><kbd>Ctrl</kbd> + <kbd>S</kbd></dd>
         <dt>Finalize and print</dt><dd><kbd>Ctrl</kbd> + <kbd>P</kbd></dd></dl>
-      <h3>Document actions</h3><dl className="shortcuts"><dt>Exit full-screen preview</dt><dd><kbd>Esc</kbd></dd></dl></section>}
-    {selected === 'about' && <section><h2>About COUNTER-037</h2><p>Version 0.8D · GST Invoice v1.2</p>
-      <p>Local test environment. Records and documents are stored on this computer.</p>
+      <h3>Document actions</h3><dl className="shortcuts"><dt>Exit full-screen preview</dt><dd><kbd>Esc</kbd></dd>
+        {isDesktop() && <><dt>Toggle application fullscreen</dt><dd><kbd>F11</kbd></dd></>}</dl></section>}
+    {selected === 'about' && <section><h2>About COUNTER-037</h2><p>Version 1.0 RC2 · GST Invoice v1.2</p>
+      <p>{isProduction() ? 'Production store.' : 'Local test environment.'} Records and documents are stored on this computer.</p>
       <Button kind="outlined" onClick={() => navigate('/settings#vault')}>View storage and backups</Button></section>}
       </div></div>
   </main>;
@@ -499,7 +500,7 @@ function NumberingForm({ year, data, refresh }: { year: number; data: Numbering;
       <Button kind="filled" disabled={action.busy} onClick={() => void action.run(async () => {
         await api('numbering-save', { ...confirmation.values, confirmed: true }); setConfirmation(undefined); refresh();
       })}>Confirm numbering</Button>
-    </>}><p>Financial year {year}–{year + 1} · {confirmation.proposed.series} test mode</p>
+    </>}><p>Financial year {year}–{year + 1}{!isProduction() && ` · ${confirmation.proposed.series} test mode`}</p>
       <p>Next {confirmation.proposed.next.length} · {confirmation.proposed.next.join(' · ')}</p>
       <p>Numbers are assigned only when invoices are finalized.</p>
       {action.error && <p role="alert" className="field-error">{action.error}</p>}</Dialog>}

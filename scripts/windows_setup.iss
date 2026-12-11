@@ -1,8 +1,8 @@
 [Setup]
 AppId={{65138D51-7FE8-4B0B-B369-638530822039}
 AppName=COUNTER-037 Release Candidate
-AppVersion=0.9.0-rc1
-AppVerName=COUNTER-037 0.9.0-rc1
+AppVersion=1.0.0-rc2
+AppVerName=COUNTER-037 1.0.0-rc2
 AppPublisher=COUNTER-037
 DefaultDirName={autopf}\COUNTER-037 Release Candidate
 DefaultGroupName=COUNTER-037 Release Candidate
@@ -15,9 +15,9 @@ DisableDirPage=no
 DisableProgramGroupPage=yes
 UninstallDisplayIcon={app}\COUNTER-037.exe
 SetupIconFile={#SetupIcon}
-VersionInfoVersion=0.9.0.1
+VersionInfoVersion=1.0.0.2
 VersionInfoDescription=COUNTER-037 private Windows release candidate
-OutputBaseFilename=COUNTER-037-Setup-v0.9.0-rc1-x64
+OutputBaseFilename=COUNTER-037-Setup-v1.0.0-rc2-x64
 Compression=lzma2/fast
 SolidCompression=yes
 WizardStyle=modern
