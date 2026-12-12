@@ -359,9 +359,9 @@ const settingsGroups = [
   ['', [['about', 'About COUNTER-037', 'right']]],
 ] as const;
 
-export function SettingsPage({ section, restore, profile, editProfile, activateProduction, preferences, changePreferences, states, theme, changeTheme, appearance, changeAppearance, navigate }: {
+export function SettingsPage({ section, restore, profile, editProfile, activateProduction, productionStatus, preferences, changePreferences, states, theme, changeTheme, appearance, changeAppearance, navigate }: {
   section?: string; restore: (name: string) => Promise<void>;
-  profile: Profile; editProfile: () => void; activateProduction: () => void; preferences: Preferences; changePreferences: (values: Preferences) => void;
+  profile: Profile; editProfile: () => void; activateProduction: () => void; productionStatus?: import('./billing').ProductionStatus; preferences: Preferences; changePreferences: (values: Preferences) => void;
   states: SelectOption[]; theme: Theme; changeTheme: (theme: Theme) => void; navigate: (path: string) => void;
   appearance: Appearance; changeAppearance: (value: Appearance) => void;
 }) {
@@ -377,14 +377,17 @@ export function SettingsPage({ section, restore, profile, editProfile, activateP
         <a key={id} href={'/settings#' + id} aria-current={id === selected ? 'location' : undefined}
           onClick={event => { if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
             event.preventDefault(); navigate('/settings#' + id); } }}>
-          <Icon name={icon} />{label}</a>)}{!group && <small>V1.0 RC2</small>}</div>)}</nav>
+          <Icon name={icon} />{label}</a>)}{!group && <small>V1.0 RC4</small>}</div>)}</nav>
       <div className="settings-panel" key={selected}>
     {selected === 'profile' && <section><div className="utility-heading"><h2>Business Profile</h2>
       <Button kind="outlined" onClick={editProfile}>Edit business</Button></div>
       <h3>{profile.name || 'Business profile required'}</h3><dl className="profile-summary">
       {([['GSTIN', profile.gstin], ['Address', profile.address], ['Phone', profile.phone], ['Bank details', profile.bank], ['Terms', profile.terms]] as const)
         .filter(([, value]) => value).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
-      </dl>{isProduction() && <Button kind="outlined" onClick={activateProduction}>Activate approved production billing</Button>}</section>}
+      </dl>{productionStatus === 'setup' && <p>Complete Business Setup before applying for billing approval.</p>}
+      {productionStatus === 'approval-required' && <p>Issuance is locked pending owner and accountant approval. You can save drafts and export draft PDFs.</p>}
+      {productionStatus === 'approved' && <Button kind="outlined" onClick={activateProduction}>Activate approved billing</Button>}
+      {productionStatus === 'active' && <p>Billing is active for the approved scope.</p>}</section>}
     {selected === 'printing' && <section><h2>Invoice and Printing</h2>
       <div className="preference-row printing-row"><span>Default place of supply</span>
         <Select label="Default place of supply" value={values.supply} options={[[ '', 'Use supplier state' ], ...states]}
@@ -424,7 +427,7 @@ export function SettingsPage({ section, restore, profile, editProfile, activateP
       <h3>Document actions</h3><dl className="shortcuts"><dt>Exit full-screen preview</dt><dd><kbd>Esc</kbd></dd>
         {isDesktop() && <><dt>Toggle application fullscreen</dt><dd><kbd>F11</kbd></dd></>}</dl></section>}
     {selected === 'about' && <section><h2>About COUNTER-037</h2><span className="product-mark" aria-hidden="true" />
-      <p>GST Billing Studio</p><p>Every bill. Every detail.</p><p>Version 1.0 RC4 · Soft Precision · GST Invoice v1.2</p>
+      <p>GST Billing Studio</p><p>Every bill. Every detail.</p><p>Version 1.0 RC4 · Build 5 · Soft Precision · GST Invoice v1.2</p>
       <p>{isProduction() ? 'Production store.' : 'Local test environment.'} Records and documents are stored on this computer.</p>
       <Button kind="outlined" onClick={() => navigate('/settings#vault')}>View storage and backups</Button></section>}
       </div></div>

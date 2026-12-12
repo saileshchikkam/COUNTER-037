@@ -11,6 +11,7 @@ import winreg
 
 from PySide6.QtCore import QLockFile
 
+from .branding import edition_name
 from .documents import Documents
 from .domain import require
 from .storage import SCHEMA, Store
@@ -20,13 +21,26 @@ from .web import open_environment
 
 KEY = r'Software\COUNTER-037\ReleaseCandidate'
 PRODUCTION_KEY = r'Software\COUNTER-037\Production'
+PERSONALIZED_PRODUCTION_KEY = r'Software\COUNTER-037\PersonalizedProduction'
 VALUE = 'DataDirectory'
+
+
+def store_key(mode):
+    if mode == CANDIDATE:
+        return KEY
+    return PERSONALIZED_PRODUCTION_KEY if edition_name() else PRODUCTION_KEY
+
+
 ACCESS = winreg.KEY_WOW64_64KEY
 
 
 def configured_root(mode=CANDIDATE):
+    return registered_root(store_key(mode))
+
+
+def registered_root(registry_key):
     try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, PRODUCTION_KEY if mode == PRODUCTION else KEY, 0,
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, registry_key, 0,
                            winreg.KEY_READ | ACCESS) as key:
             value, kind = winreg.QueryValueEx(key, VALUE)
     except FileNotFoundError:
@@ -59,7 +73,7 @@ def checked_database(root, mode=CANDIDATE, *, legacy=False):
         require(read_environment(db, legacy=CANDIDATE if legacy and mode == CANDIDATE else None) == mode,
                 'The configured database belongs to a different store environment.')
         require(db.execute('PRAGMA user_version').fetchone() == (SCHEMA,),
-                'This release candidate requires a compatible test database. Recover or migrate it separately.')
+                'This version requires a compatible database. Recover or migrate it separately.')
     return folder
 
 
@@ -81,35 +95,24 @@ def prepare_upgrade(root, mode=CANDIDATE, *, legacy=False):
 
 
 def register(root, mode=CANDIDATE):
+    previous = configured_root(mode)
+    require(previous is None or previous == root, 'Keep the configured data location. Use verified recovery to move an existing store.')
+    reconnect = previous is not None or (root / 'Store' / 'counter.sqlite3').exists()
+    install_store(root, 'reconnect' if reconnect else 'fresh', mode=mode)
+
+
+def install_store(root, action, *, mode=CANDIDATE, backup=None):
+    """Prepare an isolated store and switch registration only after validation."""
     validate_root(root, Path(sys.executable).parent)
     previous = configured_root(mode)
-    other = configured_root(CANDIDATE if mode == PRODUCTION else PRODUCTION)
-    require(other is None or (other != root and other not in root.parents and root not in other.parents),
-            'Choose separate folders for production and release-candidate data.')
-    require(previous is None or previous == root, 'Keep the configured data location. Use verified recovery to move an existing store.')
-    if previous or (root / 'Store' / 'counter.sqlite3').exists():
-        prepare_upgrade(root, mode, legacy=previous == root)
-    else:
-        require(not root.exists() or (root.is_dir() and not any(root.iterdir())),
-                'Choose an empty folder or an existing COUNTER-037 release-candidate data folder.')
-        folder = Documents(root).folder('Store', create=True)
-        with exclusive_store(folder), closing(open_environment(folder, mode, create=True)):
-            Documents(root).ensure()
-    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, PRODUCTION_KEY if mode == PRODUCTION else KEY,
-                           0, winreg.KEY_SET_VALUE | ACCESS) as key:
-        winreg.SetValueEx(key, VALUE, 0, winreg.REG_SZ, str(root))
-
-def install_candidate(root, action, *, backup=None):
-    """Prepare a candidate store and switch the registration only after validation."""
-    validate_root(root, Path(sys.executable).parent)
-    previous = configured_root()
-    production = configured_root(PRODUCTION)
-    for protected in (production, previous if root != previous else None):
+    other_keys = (key for key in (KEY, PRODUCTION_KEY, PERSONALIZED_PRODUCTION_KEY) if key != store_key(mode))
+    other_roots = (registered_root(key) for key in other_keys)
+    for protected in (*other_roots, previous if root != previous else None):
         require(protected is None or (root != protected and root not in protected.parents
                                       and protected not in root.parents),
                 'Choose a folder separate from the registered data locations.')
     if action == 'reconnect':
-        prepare_upgrade(root, legacy=root == previous)
+        prepare_upgrade(root, mode, legacy=mode == CANDIDATE and root == previous)
     else:
         require(root != previous, 'Choose a new folder for a fresh or restored store.')
         require(not root.exists() or (root.is_dir() and not any(root.iterdir())),
@@ -121,21 +124,21 @@ def install_candidate(root, action, *, backup=None):
             Store.validate_backup(source)
             uri = (source / 'counter.sqlite3').as_uri() + '?mode=ro&immutable=1'
             with closing(sqlite3.connect(uri, uri=True)) as copy:
-                require(read_environment(copy) == CANDIDATE,
-                        'Choose a verified release-candidate backup. Other environments cannot be restored here.')
+                require(read_environment(copy) == mode,
+                        'Choose a verified backup from this store environment.')
         root.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(prefix='.counter-install-', dir=root.parent) as temporary:
             staging = Path(temporary) / 'Data'
             folder = Documents(staging).folder('Store', create=True)
-            with closing(open_environment(folder, CANDIDATE, create=True)) as store:
+            with closing(open_environment(folder, mode, create=True)) as store:
                 if action == 'restore':
                     store.restore(source, Documents(staging).folder('Recovery Copies', create=True))
             Documents(staging).ensure()
-            checked_database(staging)
+            checked_database(staging, mode)
             root.mkdir(exist_ok=True)
             require(not any(root.iterdir()), 'The selected destination is no longer empty.')
             # On Windows rename refuses to replace an existing destination.
             (staging / 'Store').rename(root / 'Store')
             Documents(root).ensure()
-    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, KEY, 0, winreg.KEY_SET_VALUE | ACCESS) as key:
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, store_key(mode), 0, winreg.KEY_SET_VALUE | ACCESS) as key:
         winreg.SetValueEx(key, VALUE, 0, winreg.REG_SZ, str(root))

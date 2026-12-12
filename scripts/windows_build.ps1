@@ -2,7 +2,10 @@ param(
     [Parameter(Mandatory)][string] $Python,
     [Parameter(Mandatory)][string] $Compiler,
     [Parameter(Mandatory)][string] $OutputDirectory,
-    [Parameter(Mandatory)][string] $QtNoticesDirectory
+    [Parameter(Mandatory)][string] $QtNoticesDirectory,
+    [string] $PersonalizedName,
+    [string] $PersonalizedMark,
+    [switch] $ReuseFrontend
 )
 
 $ErrorActionPreference = 'Stop'
@@ -17,17 +20,42 @@ New-Item -ItemType Directory -Path $OutputDirectory | Out-Null
 
 Push-Location $Project
 try {
-    & npm.cmd run build
-    if ($LASTEXITCODE) { throw 'Frontend build failed.' }
+    if (!$ReuseFrontend) {
+        & npm.cmd run build
+        if ($LASTEXITCODE) { throw 'Frontend build failed.' }
+    }
+    $brand = 'COUNTER-037'
+    $mark = Join-Path $Project 'web\counter-mark.svg'
+    $version = Join-Path $Project 'scripts\windows_version.txt'
+    $brandAssets = @('--add-data', "$($mark):web")
+    $defines = @()
+    if ($PersonalizedName -or $PersonalizedMark) {
+        if ($PersonalizedName -notmatch '^[A-Z0-9]+(?: [A-Z0-9]+)+$' -or !$PersonalizedMark) {
+            throw 'Supply a personalized edition name and its approved artwork.'
+        }
+        $brand = $PersonalizedName
+        $edition = Join-Path $OutputDirectory 'edition-name.txt'
+        [IO.File]::WriteAllText($edition, $brand)
+        $mark = Join-Path $OutputDirectory 'ganesha.svg'
+        Copy-Item -LiteralPath $PersonalizedMark -Destination $mark
+        $brandAssets += @('--add-data', "$($mark):web", '--add-data', "$($edition):.")
+        $customVersion = Join-Path $OutputDirectory 'edition-version.txt'
+        $versionText = [IO.File]::ReadAllText($version).Replace('COUNTER-037', $brand)
+        [IO.File]::WriteAllText($customVersion, $versionText.Replace("$brand.exe", 'COUNTER-037.exe'))
+        $version = $customVersion
+        $defines = @('/DPersonalized=1', "/DEditionName=$brand",
+            '/DEditionAppId=7DFE489E-03BF-4759-9218-6A208BAC0370', '/DEditionMutex=COUNTER-037-Personalized',
+            '/DEditionAumid=COUNTER-037.Personalized', ('/DEditionSlug=' + ($brand -replace ' ', '-')))
+    }
     $icon = Join-Path $OutputDirectory 'counter-mark.ico'
     @'
 from pathlib import Path
 import struct, sys
-from PySide6.QtCore import QBuffer, QIODevice, Qt
-from PySide6.QtGui import QGuiApplication, QImage, QPainter
+from PySide6.QtCore import QBuffer, QIODevice, QRectF, Qt
+from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter
 from PySide6.QtSvg import QSvgRenderer
 app = QGuiApplication([])
-renderer = QSvgRenderer('web/counter-mark.svg')
+renderer = QSvgRenderer(sys.argv[2])
 if not renderer.isValid():
     raise SystemExit(1)
 sizes = (16, 20, 24, 32, 40, 48, 64, 128, 256)
@@ -37,7 +65,14 @@ for size in sizes:
     image = QImage(size, size, QImage.Format.Format_ARGB32)
     image.fill(Qt.GlobalColor.transparent)
     with QPainter(image) as painter:
-        renderer.render(painter)
+        if Path(sys.argv[2]).name == 'ganesha.svg':
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor('#ffffff'))
+            painter.drawRoundedRect(QRectF(size * .04, size * .04, size * .92, size * .92), size * .2, size * .2)
+            renderer.render(painter, QRectF(size * .16, size * .16, size * .68, size * .68))
+        else:
+            renderer.render(painter)
     buffer = QBuffer()
     buffer.open(QIODevice.OpenModeFlag.WriteOnly)
     if size == 256 and not image.save(str(Path(sys.argv[1]).with_suffix('.png')), 'PNG'):
@@ -50,14 +85,14 @@ for size in sizes:
     offset += len(data)
 with open(sys.argv[1], 'wb') as output:
     output.write(struct.pack('<HHH', 0, 1, len(sizes)) + b''.join(entries + images))
-'@ | & $Python -B - $icon
+'@ | & $Python -B - $icon $mark
     if ($LASTEXITCODE) { throw 'Icon compilation failed.' }
 
     & $Python -m PyInstaller --noconfirm --clean --onedir --windowed --noupx --name COUNTER-037 `
         --paths $Project --distpath (Join-Path $OutputDirectory 'app') --workpath (Join-Path $OutputDirectory 'work') `
-        --specpath $OutputDirectory --icon $icon --version-file (Join-Path $Project 'scripts/windows_version.txt') `
+        --specpath $OutputDirectory --icon $icon --version-file $version `
         --add-data "$Project/dist:dist" --add-data "$Project/counter/assets:counter/assets" --add-data "$icon;." `
-        --add-data "$Project/web/counter-mark.svg:web" `
+        @brandAssets `
         --add-data "$Project/docs/windows-third-party-notices.md:licenses" --add-data "$Project/web/fonts/GoogleSansFlex-OFL.txt:licenses" `
         --add-data "$Project/web/fonts/GoogleSansFlex-TRADEMARKS.txt:licenses" --exclude-module tkinter --exclude-module PySide6.QtQml --exclude-module PySide6.QtQuick --exclude-module PySide6.QtQuickWidgets --exclude-module PySide6.QtWebEngineQuick scripts/windows_entry.py
     if ($LASTEXITCODE) { throw 'PyInstaller build failed.' }
@@ -95,9 +130,9 @@ with open(sys.argv[1], 'wb') as output:
             Copy-Item -LiteralPath $license.FullName -Destination (Join-Path $notices (($name -replace '/', '-') + '-' + $license.Name))
         }
     }
-    & $Compiler /Q ("/DAppFiles=$app") ("/DSetupIcon=$icon") ("/O$OutputDirectory") scripts/windows_setup.iss
+    & $Compiler /Q ("/DAppFiles=$app") ("/DSetupIcon=$icon") ("/O$OutputDirectory") @defines scripts/windows_setup.iss
     if ($LASTEXITCODE) { throw 'Installer compilation failed.' }
-    $installer = Join-Path $OutputDirectory 'COUNTER-037-Setup-v1.0.0-rc4-x64.exe'
+    $installer = Join-Path $OutputDirectory (($brand -replace ' ', '-') + '-Setup-v1.0.0-rc4-x64.exe')
     $hash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
     "$hash  $(Split-Path -Leaf $installer)" | Set-Content -LiteralPath (Join-Path $OutputDirectory 'SHA256SUMS.txt') -Encoding ascii
     Get-Item -LiteralPath $installer | Select-Object FullName, Length

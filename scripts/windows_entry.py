@@ -10,7 +10,8 @@ import sys
 from PySide6.QtCore import QCoreApplication
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from counter.desktop_store import checked_database, configured_root, install_candidate, prepare_upgrade, register, validate_root
+from counter.branding import edition_name
+from counter.desktop_store import checked_database, configured_root, install_store, prepare_upgrade, register, validate_root
 from counter.domain import require
 from counter.operating import CANDIDATE, PRODUCTION
 from counter.web import DIST, serve
@@ -31,7 +32,12 @@ def main():
     mode.add_argument('--prepare-upgrade', action='store_true')
     parser.add_argument('--production', action='store_true')
     args = parser.parse_args()
-    environment = PRODUCTION if args.production else CANDIDATE
+    brand = edition_name()
+    mode_file = Path(sys.executable).parent / 'store-mode.txt'
+    use_installed_mode = not (args.worker or args.install_data or args.setup_store)
+    production = args.production or bool(brand) or (
+        use_installed_mode and mode_file.is_file() and mode_file.read_text(encoding='ascii').strip() == PRODUCTION)
+    environment = PRODUCTION if production else CANDIDATE
     if args.worker:
         root = validate_root(args.worker, Path(sys.executable).parent)
         require(configured_root(environment) == root, 'The local engine needs its registered data folder.')
@@ -45,10 +51,10 @@ def main():
     if args.install_data:
         app = QCoreApplication([sys.argv[0]])
         try:
-            require(not args.production and args.install_mode and
+            require(args.install_mode and
                     (args.install_mode == 'restore') == (args.backup_folder is not None),
                     'Choose a valid release-candidate installation option.')
-            install_candidate(args.install_data, args.install_mode, backup=args.backup_folder)
+            install_store(args.install_data, args.install_mode, mode=environment, backup=args.backup_folder)
         except (OSError, ValueError, sqlite3.Error) as error:
             if args.install_error:
                 message = str(error) if isinstance(error, ValueError) else 'Check folder permissions and the selected database or backup.'
@@ -56,9 +62,9 @@ def main():
             return 1
         return 0
 
-    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('COUNTER-037.GSTBillingStudio')
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('COUNTER-037.Personalized' if brand else 'COUNTER-037.GSTBillingStudio')
     app = QApplication([sys.argv[0]])
-    app.setApplicationName('COUNTER-037')
+    app.setApplicationName(brand or 'COUNTER-037')
     try:
         if args.setup_store:
             register(args.setup_store, environment)
@@ -67,20 +73,20 @@ def main():
         require(root, 'Choose the data folder for this store environment before opening it.')
         validate_root(root, Path(sys.executable).parent)
         if args.prepare_upgrade:
-            prepare_upgrade(root, environment, legacy=not args.production)
+            prepare_upgrade(root, environment, legacy=not production)
             return 0
         require((DIST / 'index.html').is_file(), 'The installed frontend is missing. Reinstall from the verified installer.')
         mutex_api = ctypes.windll.kernel32
         mutex_api.CreateMutexW.restype = ctypes.c_void_p
-        mutex = mutex_api.CreateMutexW(None, False, ctypes.c_wchar_p(r'Local\COUNTER-037-ReleaseCandidate'))
+        mutex = mutex_api.CreateMutexW(None, False, ctypes.c_wchar_p(r'Local\COUNTER-037-Personalized' if brand else r'Local\COUNTER-037-ReleaseCandidate'))
         require(mutex, 'Could not register the running desktop application with Windows.')
         try:
-            return release_desktop(app, checked_database(root, environment), root, production=args.production)
+            return release_desktop(app, checked_database(root, environment), root, production=production)
         finally:
             mutex_api.CloseHandle(ctypes.c_void_p(mutex))
     except (OSError, ValueError, sqlite3.Error) as error:
         if not (args.setup_store or args.prepare_upgrade):
-            message = str(error) if isinstance(error, ValueError) else 'Check that the registered test store is present and writable.'
+            message = str(error) if isinstance(error, ValueError) else 'Check that the registered data folder is present and writable.'
             QMessageBox.critical(None, 'COUNTER-037 could not open', message)
         return 1
 

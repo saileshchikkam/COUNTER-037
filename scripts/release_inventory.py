@@ -46,7 +46,8 @@ def inventory(compiler, node, npm):
         ('Inno Setup', compiler, 'build'), ('Node.js', node, 'build'), ('npm', npm, 'build'),
     ))
     return {'bomFormat': 'CycloneDX', 'specVersion': '1.6', 'version': 1,
-            'metadata': {'component': {'type': 'application', 'name': 'COUNTER-037', 'version': '1.0.0-rc4'}},
+            'metadata': {'component': {'type': 'application', 'name': 'COUNTER-037', 'version': '1.0.0-rc4',
+                                      'properties': [{'name': 'counter:windows-build', 'value': '5'}]}},
             'components': items}
 
 

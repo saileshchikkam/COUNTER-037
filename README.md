@@ -27,7 +27,7 @@ Both views use synthetic records.
 1. Open [GitHub Releases](https://github.com/saileshchikkam/COUNTER-037/releases) and select Windows RC4 when available.
 2. Compare the installer SHA-256 with the published checksum. The candidate is unsigned. Keep Windows trust protections enabled.
 3. Run Setup on Windows 10 22H2 or Windows 11 x64. Select **Fresh installation**, **Reconnect existing business data**, or **Restore from backup**. Choose an application folder and a separate data folder.
-4. Open **COUNTER-037** from the Start menu. See the [installation and recovery guide](docs/windows-rc4-guide.md).
+4. Open **COUNTER-037** from the Start menu. See the [installation and recovery guide](docs/windows-rc4-correction.md).
 
 ## Local files and security
 

@@ -19,7 +19,8 @@ export type Issued = RecordBase & { number: string; result: Result; profile: Pro
 export type Invoice = Draft | Issued;
 export type Preview = { page: number; pages: number; image: string; result: Result; address_warning?: string | null };
 export type Theme = 'light' | 'dark' | 'system';
-export type Initial = { profile: Profile; states: Record<string, string>; record: Invoice; theme: Theme; preview: Preview; saved: boolean;
+export type ProductionStatus = 'setup' | 'approval-required' | 'approved' | 'active';
+export type Initial = { editionName?: string; productionStatus?: ProductionStatus; profile: Profile; states: Record<string, string>; record: Invoice; theme: Theme; preview: Preview; saved: boolean;
   preferences: { supply: string; auto_pdf: boolean; start_number: number }; appearance?: Appearance };
 export const mode = () => document.querySelector<HTMLMetaElement>('meta[name="counter-mode"]')?.content;
 export const isProduction = () => mode() === 'production';

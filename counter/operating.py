@@ -30,9 +30,24 @@ def read_environment(db, *, legacy=None):
     return mode
 
 
-def production_scope(profile):
+def approved_scope(profile):
     scope = (PRODUCTION_POLICY or {}).get(profile.get('gstin'))
-    require(scope and scope['state'] == profile.get('state'),
+    return scope if scope and scope['state'] == profile.get('state') else None
+
+
+def production_status(store):
+    profile = store.profile()
+    if not profile['name'] or not profile['gstin']:
+        return 'setup'
+    scope = approved_scope(profile)
+    if scope is None:
+        return 'approval-required'
+    return 'active' if store.setting('production_activation') == [profile['gstin'], scope['revision']] else 'approved'
+
+
+def production_scope(profile):
+    scope = approved_scope(profile)
+    require(scope,
             'Production issuance is locked pending owner and accountant approval.')
     return scope
 

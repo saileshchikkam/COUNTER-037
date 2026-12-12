@@ -78,7 +78,7 @@ class Page(QWebEnginePage):
 class Window(QMainWindow):
     def __init__(self, root, url, token=None):
         super().__init__()
-        self.setWindowTitle('COUNTER-037 | Billing Studio')
+        self.setWindowTitle(f'{QApplication.applicationName()} | GST Billing Studio')
         self.allow_close = False
         self.closing = False
         self.printing = False
@@ -236,7 +236,7 @@ def release_desktop(app, root, documents, *, production=False):
         address = bytes(channel.readAll()).decode('ascii')
         url = QUrl(address)
         require(url.scheme() == 'http' and url.host() == '127.0.0.1' and url.port() > 0 and url.path() == '/',
-                'The billing engine could not open its test store. Check its database and permissions.')
+                'The billing engine could not open its data store. Check its database and permissions.')
         ready.close()
         app.setWindowIcon(QIcon(str(Path(sys._MEIPASS) / 'counter-mark.ico')))
         window = Window(documents, address, token.encode('ascii'))

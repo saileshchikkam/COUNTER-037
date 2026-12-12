@@ -28,7 +28,7 @@ from PySide6.QtPdf import QPdfDocument
 from .document import HEIGHT, WIDTH, Document, export_pdf, render, write_pdf
 from .domain import STATES, TEMPLATE, BillingError, draft_data, final_values, item_data, new_draft, party_data, require
 from .documents import Documents, READABLE_LAYOUTS
-from .branding import mark_path
+from .branding import edition_name, mark_path
 from .numbering import configured_year, year_for_date
 from . import invoice_layout
 from .fonts import load_fonts
@@ -38,7 +38,7 @@ from .sales import reports, workbook, workbook_filename, workbook_folder
 from .vault import Vault
 from .storage import Store, file_hash
 from .operating import (CANDIDATE, DEVELOPMENT, ENVIRONMENT, PRODUCTION, PRODUCTION_SERIES, PRODUCTION_TEMPLATE,
-                        TEST_SERIES, TEST_SETTING, production_scope, read_environment)
+                        TEST_SERIES, TEST_SETTING, production_scope, production_status, read_environment)
 
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -190,6 +190,9 @@ class Billing:
                    'desktop': self.installed, 'production': not self.testing}
         if self.installed:
             initial['appearance'] = self.store.setting('desktop_appearance', DEFAULT_APPEARANCE)
+        if not self.testing:
+            initial['productionStatus'] = production_status(self.store)
+        initial['editionName'] = edition_name()
         return initial
 
     def new(self):
@@ -543,6 +546,9 @@ class Billing:
                 return wire_record(record)
             case 'profile':
                 return store.save_profile({**data, 'series': self.series})
+            case 'production-status':
+                require(not self.testing, 'Billing approval is available only in a business workspace.')
+                return production_status(store)
             case 'activate-production':
                 require(self.installed and not self.testing and data.get('confirmed') is True,
                         'Explicit production activation is available only in a production store.')
@@ -661,7 +667,7 @@ class Handler(BaseHTTPRequestHandler):
         content_type = 'text/javascript' if target.suffix == '.js' else guess_type(target)[0]
         body = target.read_bytes()
         if name == 'index.html':
-            brand = self.server.billing.store.profile()['name'] or 'COUNTER-037'
+            brand = self.server.billing.store.profile()['name'] or edition_name() or 'COUNTER-037'
             body = body.replace(b'__COUNTER_BRAND__', escape(brand, quote=True).encode('utf-8'))
             mark_style = b'monochrome' if mark_path().name == 'ganesha.svg' else b'receipt'
             body = body.replace(b'__COUNTER_MARK_STYLE__', mark_style)

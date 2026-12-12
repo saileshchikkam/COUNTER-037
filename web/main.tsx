@@ -46,7 +46,9 @@ function Choices({ modal }: { modal: Extract<Modal, { type: 'choices' }> }) {
 function ProfileDialog({ profile, states, busy, close, save }: {
   profile: Profile; states: SelectOption[]; busy: boolean; close: () => void; save: (profile: Profile) => Promise<boolean>;
 }) {
-  const [draft, setDraft] = useState(profile);
+  const brand = document.querySelector<HTMLMetaElement>('meta[name="counter-brand"]')?.content;
+  const [draft, setDraft] = useState({ ...profile, name: profile.name ||
+    (isProduction() && brand && brand !== 'COUNTER-037' ? brand : '') });
   const [error, setError] = useState('');
   const fields = [['name', 'Business name', 100], ['gstin', 'Supplier GSTIN', 15], ['phone', 'Cell number', 25],
     ['address', 'Complete address', 240], ['bank', 'Bank details', 200], ['terms', 'Terms & conditions', 440]] as const;
@@ -92,7 +94,7 @@ function BillingBar({ record, result, status, busy, save, exportPdf, issue }: {
       <div className="bill-actions">
         {!issued && <Button icon="save" disabled={busy} onClick={save}>Save draft</Button>}
         <Button kind="outlined" icon="download" disabled={busy} onClick={exportPdf}>Export PDF</Button>
-        <Button kind="filled" icon="print" disabled={busy} onClick={issue}>{issued ? (isDesktop() ? 'Print invoice' : 'Open printable PDF') : 'Finalize and Print'}</Button>
+        <Button kind="filled" icon="print" disabled={busy} onClick={issue}>{issued ? (isDesktop() ? 'Print invoice' : 'Open printable PDF') : isProduction() ? 'Finalize invoice' : 'Finalize and Print'}</Button>
       </div>
     </div>
   </footer>;
@@ -125,7 +127,8 @@ function Studio({ initial }: { initial: Initial }) {
   const [appearance, setAppearance] = useState(() => initial.appearance ?? readAppearance());
   const systemDark = useMedia('(prefers-color-scheme: dark)');
   const resolvedTheme = theme === 'system' ? systemDark ? 'dark' : 'light' : theme;
-  const [modal, setModal] = useState<Modal>();
+  const [modal, setModal] = useState<Modal | undefined>(() => initial.productionStatus === 'setup' ? { type: 'profile' } : undefined);
+  const [productionStatus, setProductionStatus] = useState(initial.productionStatus);
   const [busy, setBusy] = useState(false);
   const locked = useRef(false);
   const [notice, setNotice] = useState<{ text: string; error: boolean }>();
@@ -424,7 +427,7 @@ function Studio({ initial }: { initial: Initial }) {
     <header className="app-header chrome">
       <div className="brand">
         <span className="product-mark" aria-hidden="true" />
-        <div className="brand-text"><strong>{profile.name || 'Business setup required'}</strong></div>
+        <div className="brand-text"><strong>{profile.name || initial.editionName || 'Business setup required'}</strong></div>
       </div>
       <div className="header-end"><nav aria-label="Billing navigation" className="main-nav">
         {nav.map(([target, label]) => (target === path || (target === '/invoice-book' && route))
@@ -442,7 +445,7 @@ function Studio({ initial }: { initial: Initial }) {
       : path === '/products' || path === '/customers' ? <CatalogPage key={path} kind={path === '/products' ? 'products' : 'customers'} navigate={navigate} />
       : path === '/reports' ? <ReportsPage />
       : path === '/settings' ? <SettingsPage profile={profile} editProfile={() => setModal({ type: 'profile' })}
-          activateProduction={() => setModal({ type: 'activation' })}
+          productionStatus={productionStatus} activateProduction={() => setModal({ type: 'activation' })}
           section={section} restore={restoreVault} preferences={preferences} changePreferences={setPreferences}
           states={states} theme={theme} changeTheme={changeTheme} appearance={appearance} changeAppearance={changeAppearance} navigate={navigate} />
       : <>
@@ -469,7 +472,7 @@ function Studio({ initial }: { initial: Initial }) {
       <Preview page={page} loading={drawing} changePage={setPageNumber} expanded={expanded} expand={togglePreview} />
     </main>
     <BillingBar record={record} result={issued ? record.result : page?.result}
-      status={isProduction() && issued ? 'Invoice finalized successfully' : statusLabel[draft.status]} busy={busy}
+      status={isProduction() && issued ? 'Invoice finalized' : statusLabel[draft.status]} busy={busy}
       save={save} exportPdf={exportPdf} issue={print} />
     </>}
     {notice && <div className={'notice' + (notice.error ? ' notice-error' : '')} role={notice.error ? 'alert' : 'status'}>
@@ -477,13 +480,13 @@ function Studio({ initial }: { initial: Initial }) {
     </div>}
     {modal?.type === 'choices' && <Dialog title={modal.title} close={close}><Choices modal={modal} /></Dialog>}
     {modal?.type === 'profile' && <ProfileDialog profile={profile} states={states} busy={busy} close={close}
-      save={value => run(async () => { setProfile(await api<Profile>('profile', value)); close(); inform('Business profile saved.'); })} />}
+      save={value => run(async () => { setProfile(await api<Profile>('profile', value)); if (isProduction()) setProductionStatus(await api<Initial['productionStatus']>('production-status')); close(); inform('Business profile saved.'); })} />}
     {modal?.type === 'activation' && <Dialog title="Activate production billing?" close={close} actions={<>
       <Button onClick={close} disabled={busy}>Cancel</Button>
       <Button kind="filled" disabled={busy} onClick={() => void run(async () => {
-        await api('activate-production', { confirmed: true }); close(); inform('Production billing activated for the approved scope.');
+        await api('activate-production', { confirmed: true }); setProductionStatus('active'); close(); inform('Production billing activated for the approved scope.');
       })}>Confirm activation</Button>
-    </>}><p>Confirm that the owner and accountant approved this business, invoice format and transaction scope.</p></Dialog>}
+    </>}><p>Confirm the reviewed GST rates, HSN classifications, place of supply, invoice numbering and particulars, rounding, and statutory obligations for this business.</p></Dialog>}
     {modal?.type === 'new' && <Dialog title="Start a new invoice?" close={close} actions={<>
       <Button onClick={close} disabled={busy}>Cancel</Button>
       <Button onClick={() => startNew('discard')} disabled={busy}>Discard draft</Button>
@@ -491,7 +494,7 @@ function Studio({ initial }: { initial: Initial }) {
     </>}><p>Save this draft to reopen it later, or discard it and begin a new invoice.</p></Dialog>}
     {modal?.type === 'issue' && <Dialog title={isProduction() ? 'Finalize invoice?' : 'Finalize test invoice?'} close={close} actions={<>
       <Button onClick={close} disabled={busy}>Cancel</Button>
-      <Button kind="filled" onClick={finalize} disabled={busy}>{isDesktop() ? 'Finalize and print' : preferences.auto_pdf ? 'Finalize and export' : 'Finalize invoice'}</Button>
+      <Button kind="filled" onClick={finalize} disabled={busy}>{isProduction() ? 'Finalize invoice' : isDesktop() ? 'Finalize and print' : preferences.auto_pdf ? 'Finalize and export' : 'Finalize invoice'}</Button>
     </>}><p>{isDesktop() ? 'Assign the invoice number and archive the original before opening the print dialog.'
       : preferences.auto_pdf ? 'Assign a TST invoice number and download a printable PDF.' : 'Assign a TST invoice number and archive the PDF.'}</p></Dialog>}
   </div>;

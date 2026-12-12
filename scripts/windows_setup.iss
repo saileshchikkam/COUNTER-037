@@ -1,11 +1,19 @@
+#ifndef EditionName
+  #define EditionName "COUNTER-037"
+  #define EditionAppId "65138D51-7FE8-4B0B-B369-638530822039"
+  #define EditionMutex "COUNTER-037-ReleaseCandidate"
+  #define EditionAumid "COUNTER-037.GSTBillingStudio"
+  #define EditionSlug "COUNTER-037"
+#endif
+
 [Setup]
-AppId={{65138D51-7FE8-4B0B-B369-638530822039}
-AppName=COUNTER-037
+AppId={{{#EditionAppId}}
+AppName={#EditionName}
 AppVersion=1.0.0-rc4
-AppVerName=COUNTER-037 1.0.0-rc4
+AppVerName={#EditionName} 1.0.0-rc4
 AppPublisher=COUNTER-037
-DefaultDirName={autopf}\COUNTER-037 Release Candidate
-DefaultGroupName=COUNTER-037
+DefaultDirName={autopf}\{#EditionName}
+DefaultGroupName={#EditionName}
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog commandline
 ArchitecturesAllowed=x64compatible
@@ -15,13 +23,14 @@ DisableDirPage=no
 DisableProgramGroupPage=yes
 UninstallDisplayIcon={app}\COUNTER-037.exe
 SetupIconFile={#SetupIcon}
-VersionInfoVersion=1.0.0.4
+VersionInfoVersion=1.0.0.5
 VersionInfoDescription=COUNTER-037 private Windows release candidate
-OutputBaseFilename=COUNTER-037-Setup-v1.0.0-rc4-x64
+OutputBaseFilename={#EditionSlug}-Setup-v1.0.0-rc4-x64
 Compression=lzma2/fast
 SolidCompression=yes
 WizardStyle=modern
-AppMutex=Local\COUNTER-037-ReleaseCandidate
+DisableWelcomePage=no
+AppMutex=Local\{#EditionMutex}
 CloseApplications=no
 RestartApplications=no
 
@@ -32,30 +41,37 @@ Name: desktopicon; Description: "Create a desktop shortcut"; Flags: unchecked
 Source: "{#AppFiles}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\COUNTER-037"; Filename: "{app}\COUNTER-037.exe"; WorkingDir: "{app}"; IconFilename: "{app}\_internal\counter-mark.ico"; AppUserModelID: "COUNTER-037.GSTBillingStudio"
-Name: "{autodesktop}\COUNTER-037"; Filename: "{app}\COUNTER-037.exe"; WorkingDir: "{app}"; IconFilename: "{app}\_internal\counter-mark.ico"; AppUserModelID: "COUNTER-037.GSTBillingStudio"; Tasks: desktopicon
+Name: "{group}\{#EditionName}"; Filename: "{app}\COUNTER-037.exe"; WorkingDir: "{app}"; IconFilename: "{app}\_internal\counter-mark.ico"; AppUserModelID: "{#EditionAumid}"
+Name: "{autodesktop}\{#EditionName}"; Filename: "{app}\COUNTER-037.exe"; WorkingDir: "{app}"; IconFilename: "{app}\_internal\counter-mark.ico"; AppUserModelID: "{#EditionAumid}"; Tasks: desktopicon
 
+#ifndef Personalized
 [InstallDelete]
 Type: files; Name: "{group}\COUNTER-037 Release Candidate.lnk"
 Type: files; Name: "{autoprograms}\COUNTER-037 Release Candidate\COUNTER-037 Release Candidate.lnk"; Check: LegacyStartMenu
 Type: files; Name: "{autodesktop}\COUNTER-037 Release Candidate.lnk"; Check: LegacyDesktop
 
+#endif
+
+[UninstallDelete]
+Type: files; Name: "{app}\store-mode.txt"
+
 [Run]
-Filename: "{app}\COUNTER-037.exe"; Description: "Open COUNTER-037"; Flags: postinstall nowait skipifsilent runasoriginaluser; Check: StoreReady
+Filename: "{app}\COUNTER-037.exe"; Description: "Open {#EditionName}"; Flags: postinstall nowait skipifsilent runasoriginaluser; Check: StoreReady
 
 [Code]
 const
   StoreKey = 'Software\COUNTER-037\ReleaseCandidate';
   ProductionKey = 'Software\COUNTER-037\Production';
+  PrivateKey = 'Software\COUNTER-037\PersonalizedProduction';
   Fresh = 0;
   Reconnect = 1;
   Restore = 2;
 var
   ModePage: TInputOptionWizardPage;
   DataPage, BackupPage: TInputDirWizardPage;
-  SavedDirectory, ProductionDirectory, DefaultDirectory: String;
+  SavedDirectory, CandidateDirectory, ProductionDirectory, PrivateDirectory, DefaultDirectory: String;
   DataFolder: String;
-  Ready: Boolean;
+  Ready, Production, NeedsRecovery, RequestedRecovery: Boolean;
 
 function PointsToApp(LinkPath: String): Boolean;
 var
@@ -112,13 +128,29 @@ var
   RequestedMode, FolderBase: String;
   Suffix: Integer;
 begin
-  RegQueryStringValue(HKCU64, StoreKey, 'DataDirectory', SavedDirectory);
+  RegQueryStringValue(HKCU64, StoreKey, 'DataDirectory', CandidateDirectory);
   RegQueryStringValue(HKCU64, ProductionKey, 'DataDirectory', ProductionDirectory);
-  FolderBase := ExpandConstant('{localappdata}\COUNTER-037\Release Candidate Data');
+  RegQueryStringValue(HKCU64, PrivateKey, 'DataDirectory', PrivateDirectory);
+#ifdef Personalized
+  Production := True;
+  SavedDirectory := PrivateDirectory;
+#else
+  Production := (ExpandConstant('{param:BUSINESS|}') = '1') or (ProductionDirectory <> '') or (CandidateDirectory = '');
+  if Production then
+    SavedDirectory := ProductionDirectory
+  else
+    SavedDirectory := CandidateDirectory;
+#endif
+  FolderBase := ExpandConstant('{localappdata}\{#EditionName}\COUNTER-037 Data');
+  if not Production then
+    FolderBase := ExpandConstant('{localappdata}\{#EditionName}\Release Candidate Data');
+  NeedsRecovery := (SavedDirectory <> '') and
+    not FileExists(AddBackslash(SavedDirectory) + 'Store\counter.sqlite3');
+  RequestedRecovery := ExpandConstant('{param:STOREMODE|}') <> '';
   DefaultDirectory := FolderBase;
   Suffix := 1;
   while DirExists(DefaultDirectory) or FileExists(DefaultDirectory) or
-      Overlap(DefaultDirectory, SavedDirectory) or Overlap(DefaultDirectory, ProductionDirectory) do begin
+      Overlap(DefaultDirectory, CandidateDirectory) or Overlap(DefaultDirectory, ProductionDirectory) or Overlap(DefaultDirectory, PrivateDirectory) do begin
     Suffix := Suffix + 1;
     if Suffix > 100 then begin
       DefaultDirectory := '';
@@ -128,17 +160,17 @@ begin
   end;
   ModePage := CreateInputOptionPage(wpSelectDir, 'Installation options',
     'Choose how to open Billing Studio.',
-    'The release candidate uses test data. Existing data and backups stay in their original folders.',
+    'Choose how to continue. Existing data and backups stay in their original folders.',
     True, False);
   ModePage.Add('Fresh installation');
-  ModePage.Add('Reconnect existing business data (release candidate)');
-  ModePage.Add('Restore from backup (release candidate)');
+  ModePage.Add('Reconnect existing business data');
+  ModePage.Add('Restore from backup');
   DataPage := CreateInputDirPage(ModePage.ID, 'Data location', 'Choose the data folder.',
     'For a fresh installation or a restore, choose a new or empty folder on a fixed local drive.',
     False, '');
   DataPage.Add('Data folder:');
   BackupPage := CreateInputDirPage(DataPage.ID, 'Verified backup',
-    'Choose the release-candidate backup folder.',
+    'Choose a verified backup for this workspace.',
     'Select the folder containing manifest.json and counter.sqlite3. Setup restores a separate copy.',
     False, '');
   BackupPage.Add('Backup folder:');
@@ -162,6 +194,9 @@ end;
 function NextButtonClick(CurPageID: Integer): Boolean;
 begin
   Result := True;
+  if (CurPageID = DataPage.ID) and not (NeedsRecovery or RequestedRecovery) and
+     FileExists(AddBackslash(DataPage.Values[0]) + 'Store\counter.sqlite3') then
+    ModePage.SelectedValueIndex := Reconnect;
   if (CurPageID = ModePage.ID) and (ExpandConstant('{param:DATADIR|}') = '') then begin
     if (ModePage.SelectedValueIndex = Reconnect) and (DataPage.Values[0] = DefaultDirectory) then
       DataPage.Values[0] := SavedDirectory
@@ -173,7 +208,10 @@ end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
-  Result := (PageID = BackupPage.ID) and (ModePage.SelectedValueIndex <> Restore);
+  if PageID = ModePage.ID then
+    Result := not (NeedsRecovery or RequestedRecovery)
+  else
+    Result := (PageID = BackupPage.ID) and (ModePage.SelectedValueIndex <> Restore);
 end;
 
 function DirectoryEmpty(Directory: String): Boolean;
@@ -197,7 +235,7 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  AppFiles, Executable, RequestedMode: String;
+  AppFiles, Executable, RequestedMode, UpgradeCommand: String;
   Status: Integer;
 begin
   Result := '';
@@ -218,8 +256,8 @@ begin
   AppFiles := ExpandConstant('{app}');
   DataFolder := Trim(DataPage.Values[0]);
   if (DataFolder = '') or (Pos('"', DataFolder) <> 0) or
-     Overlap(AppFiles, DataFolder) or Overlap(AppFiles, SavedDirectory) or
-     Overlap(AppFiles, ProductionDirectory) then begin
+     Overlap(AppFiles, DataFolder) or Overlap(AppFiles, CandidateDirectory) or
+     Overlap(AppFiles, ProductionDirectory) or Overlap(AppFiles, PrivateDirectory) then begin
     Result := 'Choose a data folder separate from the installation directory and the registered stores.';
     Exit;
   end;
@@ -230,7 +268,7 @@ begin
     Exit;
   end;
   if (ModePage.SelectedValueIndex <> Reconnect) and
-      (Overlap(DataFolder, SavedDirectory) or Overlap(DataFolder, ProductionDirectory) or
+      (Overlap(DataFolder, CandidateDirectory) or Overlap(DataFolder, ProductionDirectory) or Overlap(DataFolder, PrivateDirectory) or
        FileExists(DataFolder) or not DirectoryEmpty(DataFolder)) then begin
     Result := 'Choose a separate new or empty folder for fresh or restored data.';
     Exit;
@@ -246,7 +284,9 @@ begin
   Executable := AddBackslash(AppFiles) + 'COUNTER-037.exe';
   if (SavedDirectory <> '') and FileExists(AddBackslash(SavedDirectory) + 'Store\counter.sqlite3') and
       FileExists(Executable) then begin
-    if (not ExecAsOriginalUser(Executable, '--prepare-upgrade', AppFiles, SW_HIDE, ewWaitUntilTerminated, Status)) or
+    UpgradeCommand := '--prepare-upgrade';
+    if Production then UpgradeCommand := UpgradeCommand + ' --production';
+    if (not ExecAsOriginalUser(Executable, UpgradeCommand, AppFiles, SW_HIDE, ewWaitUntilTerminated, Status)) or
        (Status <> 0) then
       Result := 'Setup could not verify a recovery backup. The existing installation has been left in place.';
   end;
@@ -262,10 +302,17 @@ begin
     ErrorPath := ExpandConstant('{tmp}\store-error.txt');
     Arguments := '--install-data "' + DataFolder + '" --install-mode ' + Operation +
       ' --install-error "' + ErrorPath + '"';
+    if Production then Arguments := Arguments + ' --production';
     if ModePage.SelectedValueIndex = Restore then
       Arguments := Arguments + ' --backup-folder "' + RemoveBackslashUnlessRoot(ExpandFileName(Trim(BackupPage.Values[0]))) + '"';
     Ready := ExecAsOriginalUser(ExpandConstant('{app}\COUNTER-037.exe'), Arguments,
       ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Status) and (Status = 0);
+    if Ready then begin
+      if Production then
+        Ready := SaveStringToFile(ExpandConstant('{app}\store-mode.txt'), 'production', False)
+      else
+        Ready := SaveStringToFile(ExpandConstant('{app}\store-mode.txt'), 'candidate', False);
+    end;
     if not Ready then begin
       if not LoadStringFromFile(ErrorPath, Details) then
         Details := 'Check the selected data folder and backup permissions.';

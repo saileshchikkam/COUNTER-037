@@ -1,5 +1,7 @@
 # COUNTER-037 Windows RC4 installation guide
 
+See the [RC4 build 5 corrections](windows-rc4-correction.md) for the current installer, approval workflow and recovery steps.
+
 RC4 is an unsigned Windows x64 prerelease for testing. Use Windows 10 22H2 or Windows 11 and synthetic records. The application bundles its desktop runtime.
 
 1. Check the installer SHA-256 against the provided checksum.

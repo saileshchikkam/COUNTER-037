@@ -1,5 +1,7 @@
 # COUNTER-037 — GST Billing Studio | Windows RC4
 
+See the [RC4 build 5 corrections](windows-rc4-correction.md) for the current installer, approval workflow and recovery steps.
+
 COUNTER-037 1.0.0-rc4 is the standard Windows x64 testing candidate. The approved Receipt mark appears in the desktop shell, installer, Billing Studio, favicon and default Excel report. The Soft Precision layout and startup animation are preserved.
 
 Setup retains the RC3 fresh, reconnect and verified backup options, custom application and data folders, verified upgrade recovery, and data-preserving uninstall. The desktop and Start menu shortcut are named COUNTER-037.
