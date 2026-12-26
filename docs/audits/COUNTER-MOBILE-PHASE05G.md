@@ -43,7 +43,7 @@ The 30 requirements below preserve the previous Phase 05F matrix and distinguish
 | 25 | Regression and safety | PASS | 83 Windows tests, 50 linked/mobile plus 37 supplemental test executions (overlap), 505 GST and 17 filename parity; 13 presentation and 16 contrast. Additional checkpoint documents targeted 0.6.2 regressions. Scenario K separately blocked. |
 | 26 | Physical acceptance | PARTIAL | Actual four-application 0.6.1 physical evidence retained; all four upgraded to 0.6.2, both Windows windows visible/responding and both phone Home screens checked. Catalog conflict review and controlled network/accessibility/printer checks pending. |
 | 27 | Coordinated packages | PASS | Four original 0.6.1 packages retained; four 0.6.2 packages checksum verified and installed successfully. Matching Android signers, both Windows executable versions, both Android package versions and actual Home screens verified. Full 0.6.2 installed payload hash comparison not performed; 0.6.1 comparison retained. |
-| 28 | Repository synchronization | PARTIAL | 237 tracked files and 162 actual checkpoint field values reviewed; no prohibited paths or private identifiers. Matches confined to setting keys, generic terms and deliberate synthetic fixtures. Existing branch only; remote result recorded separately after push. |
+| 28 | Repository synchronization | PASS | 237 tracked files and 162 actual checkpoint fields reviewed; matches limited to setting keys, generic terms and deliberate synthetic fixtures. Public source e82eee0 fast-forward push verified; main unchanged. No private artifacts or history published. |
 | 29 | Documentation | PASS | Phase 05G audit and machine-readable matrix, engineering guide and development history updated; previous Phase 05F matrix retained. |
 | 30 | Closure report | PASS | Consolidated acceptance and local private preservation evidence; open gates clearly recorded. |
 | G1 | Full-system rollback (Scenario K) | BLOCKED | Hardware-backed irreversible retirement not established; no simultaneous disconnected issuance. |
@@ -53,7 +53,7 @@ The 30 requirements below preserve the previous Phase 05F matrix and distinguish
 | G5 | Physical printing | NOT RUN | Existing PDF verified; physical printer not exercised. |
 | G6 | Standalone phone financial recovery | BLOCKED | Existing unpaired financial history requires verified recoverable checkpoint before remote upgrade. |
 
-Counts (36 checks): 17 PASS, 13 PARTIAL, 4 BLOCKED, 2 NOT RUN.
+Counts (36 checks): 18 PASS, 12 PARTIAL, 4 BLOCKED, 2 NOT RUN.
 
 ## Verification boundary
 

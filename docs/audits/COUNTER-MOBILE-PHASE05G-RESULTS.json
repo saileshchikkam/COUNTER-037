@@ -4,8 +4,8 @@
   "status": "PARTIAL",
   "scope": "Development product family; 30 requirements plus 6 separate release gates",
   "counts": {
-    "PASS": 17,
-    "PARTIAL": 13,
+    "PASS": 18,
+    "PARTIAL": 12,
     "BLOCKED": 4,
     "NOT RUN": 2
   },
@@ -175,8 +175,8 @@
     {
       "id": "28",
       "requirement": "Repository synchronization",
-      "status": "PARTIAL",
-      "evidence": "237 tracked files and 162 actual checkpoint field values reviewed; no prohibited paths or private identifiers. Matches confined to setting keys, generic terms and deliberate synthetic fixtures. Existing branch only; remote result recorded separately after push."
+      "status": "PASS",
+      "evidence": "237 tracked files and 162 actual checkpoint fields reviewed; matches limited to setting keys, generic terms and deliberate synthetic fixtures. Public source e82eee0 fast-forward push verified; main unchanged. No private artifacts or history published."
     },
     {
       "id": "29",
