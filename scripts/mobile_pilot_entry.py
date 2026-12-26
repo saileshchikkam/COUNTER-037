@@ -1,6 +1,6 @@
 """Portable/installed private edition launcher. This never opens a public or registered store."""
 from argparse import ArgumentParser
-from contextlib import closing, contextmanager
+from contextlib import closing
 import ctypes
 import os
 from pathlib import Path
@@ -10,10 +10,11 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 
 from counter.branding import edition_name
 from counter.domain import require
+from counter.desktop_store import upgrade_guard
 from counter.edition import edition_config, windows_config
 from counter.operating import CANDIDATE
 from counter.web import DIST, open_environment, serve
-from counter.web_desktop import release_desktop
+from counter.web_desktop import launch_verified_update, release_desktop
 from mobile.phase00.key_link import PROFILE
 
 
@@ -34,21 +35,6 @@ def guarded_root(root):
         marker.write_text('Synthetic pilot only\n', encoding='ascii')
     return root
 
-
-@contextmanager
-def upgrade_guard(name):
-    """Keep Setup blocked until both the UI and its local financial worker exit."""
-    if sys.platform != 'win32':
-        yield
-        return
-    api = ctypes.windll.kernel32
-    api.CreateMutexW.restype = ctypes.c_void_p
-    mutex = api.CreateMutexW(None, False, ctypes.c_wchar_p('Local\\' + name))
-    require(mutex, 'Could not register this running private application with Windows.')
-    try:
-        yield
-    finally:
-        api.CloseHandle(ctypes.c_void_p(mutex))
 
 def main():
     for key in ('QTWEBENGINE_DISABLE_SANDBOX', 'QTWEBENGINE_REMOTE_DEBUGGING', 'QTWEBENGINE_CHROMIUM_FLAGS'):
@@ -86,7 +72,9 @@ def main():
                     store.save_profile(PROFILE)
             arguments = [] if frozen else ['-m', 'scripts.mobile_pilot_entry', '--dev-root', str(root),
                                            *(['--lab'] if lab else [])]
-            return release_desktop(app, data, documents, mobile_arguments=arguments)
+            result, handoff = release_desktop(app, data, documents, mobile_arguments=arguments)
+        launch_verified_update(data, documents, handoff, public=False)
+        return result
     except (OSError, ValueError) as error:
         QMessageBox.critical(None, win['appName'], str(error))
         return 1

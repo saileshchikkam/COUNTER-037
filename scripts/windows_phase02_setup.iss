@@ -8,7 +8,7 @@
   #define EditionName "COUNTER Mobile Private"
 #endif
 #ifndef EditionVersion
-  #define EditionVersion "0.6.0-dev"
+  #define EditionVersion "0.6.2-dev"
 #endif
 #ifndef EditionMutex
   #define EditionMutex "COUNTER-037-Private"
@@ -46,6 +46,9 @@ Source: "{#PilotFiles}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 
 [Icons]
 Name: "{autoprograms}\COUNTER Mobile Phase02 Pilot"; Filename: "{app}\COUNTER-Mobile-Private.exe"; WorkingDir: "{app}"
+
+[Run]
+Filename: "{app}\COUNTER-Mobile-Private.exe"; Description: "Open {#EditionName}"; Flags: postinstall nowait skipifsilent runasoriginaluser
 
 [Code]
 function PrepareToInstall(var NeedsRestart: Boolean): String;

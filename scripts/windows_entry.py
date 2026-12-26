@@ -10,12 +10,12 @@ import sys
 from PySide6.QtCore import QCoreApplication
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from counter.desktop_store import checked_database, configured_root, install_store, prepare_upgrade, register, validate_root
+from counter.desktop_store import checked_database, configured_root, install_store, prepare_upgrade, register, upgrade_guard, validate_root
 from counter.domain import require
 from counter.edition import edition_config, windows_config
 from counter.operating import CANDIDATE, PRODUCTION
 from counter.web import DIST, serve
-from counter.web_desktop import release_desktop
+from counter.web_desktop import launch_verified_update, release_desktop
 
 
 def main():
@@ -47,8 +47,9 @@ def main():
         channel = os.environ.pop('COUNTER_DESKTOP_CHANNEL', '')
         require(len(token) == 64 and channel.startswith('COUNTER-037-worker-'),
                 'Open the local engine through the desktop application.')
-        serve(0, checked_database(root, environment), desktop=(root, token.encode('ascii'), channel),
-              mode=environment, mobile_pilot=enable_link, edition=edition)
+        with upgrade_guard(win['mutex']):
+            serve(0, checked_database(root, environment), desktop=(root, token.encode('ascii'), channel),
+                  mode=environment, mobile_pilot=enable_link, edition=edition)
         return 0
 
     if args.install_data:
@@ -79,15 +80,11 @@ def main():
             prepare_upgrade(root, environment, legacy=not production and edition['editionId'] != 'public')
             return 0
         require((DIST / 'index.html').is_file(), 'The installed frontend is missing. Reinstall from the verified installer.')
-        mutex_api = ctypes.windll.kernel32
-        mutex_api.CreateMutexW.restype = ctypes.c_void_p
-        mutex = mutex_api.CreateMutexW(None, False, ctypes.c_wchar_p('Local\\' + win['mutex']))
-        require(mutex, 'Could not register the running desktop application with Windows.')
-        try:
-            return release_desktop(app, checked_database(root, environment), root,
-                                   production=production, enable_link=enable_link)
-        finally:
-            mutex_api.CloseHandle(ctypes.c_void_p(mutex))
+        folder = checked_database(root, environment)
+        with upgrade_guard(win['mutex']):
+            result, handoff = release_desktop(app, folder, root, production=production, enable_link=enable_link)
+        launch_verified_update(folder, root, handoff, public=True)
+        return result
     except (OSError, ValueError, sqlite3.Error) as error:
         if not (args.setup_store or args.prepare_upgrade):
             message = str(error) if isinstance(error, ValueError) else 'Check that the registered data folder is present and writable.'

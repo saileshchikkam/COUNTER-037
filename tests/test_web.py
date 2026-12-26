@@ -499,12 +499,14 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.api('initialize')['theme'], 'system')
         self.assertEqual(self.call('api/theme', {'theme': 'invalid'})[0].status, 422)
         self.store.save_profile({**PROFILE, 'name': 'Example "Shop" <Store> & Co.'})
+        self.billing.edition = {**self.billing.edition, 'productName': 'Example "App" <Edition> & Co.'}
         shell = self.root / 'index.html'
         shell.write_text('<meta name="counter-brand" content="__COUNTER_BRAND__">', encoding='utf-8')
         with patch('counter.web.DIST', self.root):
             response, content = self.call('', method='GET')
         self.assertEqual(response.status, 200)
-        self.assertIn(b'Example &quot;Shop&quot; &lt;Store&gt; &amp; Co.', content)
+        self.assertIn(b'Example &quot;App&quot; &lt;Edition&gt; &amp; Co.', content)
+        self.assertNotIn(b'Store', content)
 
     def test_mixed_rates_and_6000_rounding(self):
         expected = dict(gross='200000', taxable='179984', tax='20016', cgst='10008', sgst='10008', igst=None)
@@ -737,6 +739,56 @@ class WebTests(unittest.TestCase):
         self.assertEqual(len(self.api('catalog', {'kind': 'products'})), 2)
         self.api('catalog-archive', {'kind': 'products', 'id': product_id, 'archived': True})
         self.assertEqual(self.api('suggest', {'kind': 'products', 'field': 'description', 'query': 'training'}), [])
+
+    def test_phase05g_refresh_rates_and_workbook_alignment(self):
+        draft = {**self.draft(), 'date': '2026-12-02'}
+        self.api('save', draft)
+        before = self.store.get_draft(draft['id'])
+        result = self.api('refresh-state')
+        self.assertEqual(result['profile'], PROFILE)
+        self.assertNotIn('record', result)
+        self.assertEqual(self.store.get_draft(draft['id']), before)
+        issued = self.api('finalize', draft)['record']
+        self.assertEqual(self.api('finalize', draft)['record'], issued)
+        number = self.api('numbering', {'year': 2026, 'date': draft['date']})
+        blank = self.api('new')
+        self.assertEqual(blank['items'], [])
+        self.assertFalse(any(blank['party'].values()))
+        self.assertEqual(self.api('numbering', {'year': 2026, 'date': draft['date']}), number)
+        single = {**self.draft(), 'date': '2026-12-02', 'items': [item(rate=18)]}
+        second = self.api('finalize', single)['record']
+        month = self.api('book-month', {'year': 2026, 'month': 12, 'filters': {}})
+        records = {row['id']: row for day in month['days'] for row in day['records']}
+        self.assertEqual(records[issued['id']]['rates'], [5, 18])
+        self.assertEqual(records[second['id']]['rates'], [18])
+        self.store.save_profile({**PROFILE, 'name': 'Example Future Supplier'})
+        raw = self.api('book-xlsx', {'scope': 'invoice', 'id': issued['id']})
+        ns = {'s': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'}
+        with ZipFile(BytesIO(raw)) as book:
+            strings = book.read('xl/sharedStrings.xml')
+            self.assertIn(PROFILE['name'].encode(), strings)
+            self.assertNotIn(b'Example Future Supplier', strings)
+            self.assertIn(b'Development records', strings)
+            styles = ElementTree.fromstring(book.read('xl/styles.xml')).find('s:cellXfs', ns)
+            numeric = 0
+            for path in book.namelist():
+                if not path.startswith('xl/worksheets/sheet') or not path.endswith('.xml'):
+                    continue
+                sheet = ElementTree.fromstring(book.read(path))
+                for row in sheet.findall('.//s:row', ns):
+                    index = int(row.attrib['r'])
+                    if index not in (5, 6, 8) and index < 9:
+                        continue
+                    for cell in row.findall('s:c', ns):
+                        alignment = styles[int(cell.get('s', '0'))].find('s:alignment', ns)
+                        self.assertIsNotNone(alignment, (path, cell.get('r')))
+                        self.assertEqual(alignment.get('horizontal'), 'center' if index in (5, 8) else 'left')
+                        self.assertEqual(alignment.get('vertical'), 'center')
+                        if index >= 9 and cell.get('t') is None and cell.find('s:v', ns) is not None:
+                            numeric += 1
+                self.assertIsNotNone(sheet.find('s:autoFilter', ns))
+                self.assertIsNotNone(sheet.find('.//s:pane', ns))
+            self.assertGreater(numeric, 0)
 
     def test_reports_and_xlsx_use_saved_tax_totals_and_literal_text(self):
         draft = {**self.draft(), 'date': '2026-12-02', 'party': {**PARTY, 'name': '=2+3'}}

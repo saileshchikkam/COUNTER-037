@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { createRoot } from 'react-dom/client';
 import { api, FinancialRevision, download, emptyEntry, errorMessage, isDesktop, isIssued, isProduction, money, openPrintable, useDraft } from './billing';
-import type { Draft, Initial, Invoice, Issued, Item, LinkedNumbering, Preview as Page, Profile, Result, Theme } from './billing';
+import type { Notification, Draft, Initial, Invoice, Issued, Item, LinkedNumbering, Preview as Page, Profile, Result, Theme } from './billing';
 import { Button, Dialog, Field, IconButton, Select } from './material';
 import type { SelectOption } from './material';
 import { Editor } from './Editor';
@@ -26,7 +26,7 @@ type Modal =
   | { type: 'issue' };
 
 const statusLabel = { new: 'New draft', unsaved: 'Unsaved changes', saving: 'Saving draft…', saved: 'Draft saved',
-  failed: 'Draft save failed', issued: 'Test invoice finalized' };
+  failed: 'Draft save failed', issued: 'Invoice finalized' };
 
 function Choices({ modal }: { modal: Extract<Modal, { type: 'choices' }> }) {
   const [query, setQuery] = useState('');
@@ -77,7 +77,16 @@ function BillingBar({ record, result, status, busy, save, exportPdf, issue, mobi
   const totals = result?.totals;
   const issued = isIssued(record);
   const documentPending = mobileLink && issued && record.document.status !== 'ready';
-  return <footer className="billing-bar chrome">
+  const footer = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if(!footer.current)return;
+    const updateHeight=()=>document.documentElement.style.setProperty('--counter-billing-bar-height', (footer.current?.offsetHeight??0)+'px');
+    const observer=new ResizeObserver(updateHeight);
+    observer.observe(footer.current);
+    updateHeight();
+    return ()=>{observer.disconnect();document.documentElement.style.removeProperty('--counter-billing-bar-height');};
+  },[]);
+  return <footer ref={footer} className="billing-bar chrome">
     <div className="bill-money">
       <span>Grand total</span>
       <strong data-testid="grand-total">{money(totals?.gross ?? '0')}</strong>
@@ -133,8 +142,36 @@ function Studio({ initial }: { initial: Initial }) {
   const [productionStatus, setProductionStatus] = useState(initial.productionStatus);
   const [busy, setBusy] = useState(false);
   const locked = useRef(false);
-  const [notice, setNotice] = useState<{ text: string; error: boolean }>();
-  const report = useCallback((error: unknown) => setNotice({ text: errorMessage(error), error: true }), []);
+  const [notices, setNotices] = useState<(Notification & {id: number; created: number})[]>([]);
+  const nextNotice = useRef(0);
+  const notifiedUpdates = useRef(new Set<string>());
+  const addNotice = useCallback((notice: Notification) => {
+    if (!notice?.text) return;
+    if(notice.update){if(notifiedUpdates.current.has(notice.text))return;notifiedUpdates.current.add(notice.text);}
+    setNotices(previous => [...previous.filter(item => item.text !== notice.text), {
+      ...notice, id: ++nextNotice.current, created: Date.now(),
+    }].slice(-4));
+  }, []);
+  const dismissNotice = (id: number) => setNotices(previous => previous.filter(item=>item.id!==id));
+  const report = useCallback((error: unknown) => addNotice({ text: errorMessage(error), error: true }), [addNotice]);
+  useEffect(() => {
+    const receive = (event: Event) => addNotice((event as CustomEvent<Notification>).detail);
+    document.addEventListener('counter:notification', receive);
+    return () => document.removeEventListener('counter:notification', receive);
+  }, [addNotice]);
+  useEffect(() => {
+    if (!initial.mobileLink) return;
+    let active=true;
+    const check=()=>void api<{configured:boolean;state:string;latest?:string}>('private-update-status')
+      .then(state=>{
+        if(!active||!state.configured||!state.latest)return;
+        if(state.state==='available')addNotice({text:'Update available · '+state.latest,update:true});
+        if(state.state==='ready')addNotice({text:'Update downloaded · '+state.latest,update:true});
+      }).catch(()=>{});
+    check();
+    const timer=window.setInterval(check,30000);
+    return ()=>{active=false;window.clearInterval(timer);};
+  }, [initial.mobileLink,addNotice]);
   const draft = useDraft(initial.record, initial.saved, report);
   const { record } = draft;
   useEffect(() => {
@@ -152,6 +189,9 @@ function Studio({ initial }: { initial: Initial }) {
   const productKey = useRef<string>();
   const issued = isIssued(record);
   const [financialRevision, setFinancialRevision] = useState('');
+  const [refreshRevision, setRefreshRevision] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
+  const refreshFlight = useRef(false);
   const [phoneConnected, setPhoneConnected] = useState<boolean>();
   const [authorityHolder, setAuthorityHolder] = useState<'desktop' | 'phone'>('desktop');
   const [outboundPending, setOutboundPending] = useState(0);
@@ -225,7 +265,7 @@ function Studio({ initial }: { initial: Initial }) {
     window.addEventListener('focus', refresh);
     const timer = window.setInterval(refresh, initial.mobileLink ? 1000 : 15000);
     return () => { controller.abort(); window.clearInterval(timer); window.removeEventListener('focus', refresh); };
-  }, [record.date, record.id, issued, studioPage, initial.mobileLink, financialRevision]);
+  }, [record.date, record.id, issued, studioPage, initial.mobileLink, financialRevision, refreshRevision]);
   const currentProposal = proposal?.date === record.date ? proposal : undefined;
   const states = Object.entries(initial.states).map(([key, name]): SelectOption => [key, key + ' · ' + name, name]);
   states.sort((a, b) => Number(a[0]) - Number(b[0]));
@@ -258,7 +298,7 @@ function Studio({ initial }: { initial: Initial }) {
     return () => { controller.abort(); window.clearTimeout(id); };
   }, [record, profile, pageNumber, report]);
 
-  const inform = (text: string) => setNotice({ text, error: false });
+  const inform = (text: string) => addNotice({ text });
   const close = () => setModal(undefined);
   const run = async (operation: () => Promise<void>) => {
     if (locked.current) return false;
@@ -422,7 +462,7 @@ function Studio({ initial }: { initial: Initial }) {
   const save = () => void run(async () => { if (await draft.save(true)) inform('Draft saved.'); });
   const exportPdf = () => void run(async () => {
     await download(draft.current.current);
-    inform(isProduction() ? 'PDF exported.' : 'Test PDF exported.');
+
   });
   const print = () => {
     if (issued) {
@@ -470,8 +510,7 @@ function Studio({ initial }: { initial: Initial }) {
       }
       if (isDesktop() && response.record.document.status === 'ready') await openPrintable(Promise.resolve(response.record));
       if (!isDesktop() && preferences.auto_pdf) await download(response.record);
-      inform(isProduction() ? 'Invoice finalized successfully.' : isDesktop() || !preferences.auto_pdf
-        ? 'Test invoice finalized and archived.' : 'Test invoice finalized. Printable PDF exported.');
+      inform('Invoice finalized and archived.');
     } finally {
       setFinalizingPhase('');
     }
@@ -490,6 +529,38 @@ function Studio({ initial }: { initial: Initial }) {
     if (initial.appearance) void run(async () => { setAppearance(await api<Appearance>('appearance', next)); });
     else setAppearance(next);
   };
+  const refreshAll = async () => {
+    if (refreshFlight.current || locked.current || modal) return;
+    refreshFlight.current = true;
+    setRefreshing(true);
+    let result = 'Refreshed locally';
+    try {
+      if (initial.mobileLink) {
+        try {
+          const before = await api<{lastSync?: string; device?: string}>('link-status', {}, {signal: AbortSignal.timeout(2500)});
+          await api('link-refresh', {}, {signal: AbortSignal.timeout(3000)});
+          if (before.device) {
+            const deadline = Date.now() + 8000;
+            do {
+              const state = await api<{lastSync?: string; status: string; conflictCount?: number; outboundPending?: number; pendingImports?: number; pendingDocuments?: number}>('link-status', {}, {signal: AbortSignal.timeout(2000)});
+              if (state.conflictCount) { result = 'Review synchronization conflicts'; break; }
+              if (state.lastSync && state.lastSync !== before.lastSync && state.status === 'connected' && !state.outboundPending && !state.pendingImports && !state.pendingDocuments) { result = 'Synchronized'; break; }
+              await new Promise(resolve => window.setTimeout(resolve, 350));
+            } while (Date.now() < deadline);
+            if (result === 'Refreshed locally') result = 'Refreshed locally · Unable to connect';
+          }
+        } catch { result = 'Refreshed locally · Unable to connect'; }
+      }
+      const local = await api<{profile: Profile; preferences: Initial['preferences']}>('refresh-state');
+      // The local draft and form buffers remain owned by their existing editors.
+      setProfile(local.profile);
+      setPreferences(local.preferences);
+      setRecentSupply(await api<string[]>('recent-supply'));
+      setRefreshRevision(value => value + 1);
+      inform(result);
+    } catch (error) { report(error); }
+    finally { refreshFlight.current = false; setRefreshing(false); }
+  };
   const toggleTheme = () => changeTheme(resolvedTheme === 'light' ? 'dark' : 'light');
   const togglePreview = () => setExpanded(current => !current);
 
@@ -507,10 +578,11 @@ function Studio({ initial }: { initial: Initial }) {
     return () => window.removeEventListener('keydown', handle);
   });
   useEffect(() => {
-    if (!notice || notice.error) return;
-    const timer = window.setTimeout(() => setNotice(current => current === notice ? undefined : current), 4500);
-    return () => window.clearTimeout(timer);
-  }, [notice]);
+    const timers = notices.filter(notice=>!notice.error).map(notice=>window.setTimeout(
+      ()=>dismissNotice(notice.id), Math.max(0, (notice.downloadToken ? 12000 : 6000) - (Date.now()-notice.created)),
+    ));
+    return () => timers.forEach(timer=>window.clearTimeout(timer));
+  }, [notices]);
 
   const nav: [string, string][] = [['/', 'Billing Studio'], ['/invoice-book', 'Invoice Book'],
     ['/products', 'Products'], ['/customers', 'Customers'], ['/reports', 'Reports'], ['/settings', 'Settings']];
@@ -523,7 +595,7 @@ function Studio({ initial }: { initial: Initial }) {
     <header className="app-header chrome">
       <div className="brand">
         <span className="product-mark" aria-hidden="true" />
-        <div className="brand-text"><strong>{(initial.edition?.isPrivate && initial.edition.name) || profile.name || initial.edition?.name || 'Business setup required'}</strong></div>
+        <div className="brand-text"><strong>{initial.edition?.name || profile.name || 'COUNTER-037'}</strong>{!isProduction() && <small className="environment-label">Development</small>}</div>
       </div>
       <div className="header-end"><nav aria-label="Billing navigation" className="main-nav">
         {nav.map(([target, label]) => (target === path || (target === '/invoice-book' && route))
@@ -541,13 +613,16 @@ function Studio({ initial }: { initial: Initial }) {
             <span>{phoneConnected ? 'Connected' : authorityHolder === 'desktop' ? 'Local' : 'Offline'}</span>
           </button>
         )}
+        <span className={refreshing ? "global-refresh refreshing" : "global-refresh"}>
+          <IconButton label="Refresh and synchronize" icon="reset" disabled={refreshing || busy || !!modal} onClick={() => void refreshAll()} />
+        </span>
         <IconButton label={resolvedTheme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
           icon={resolvedTheme === 'light' ? 'moon' : 'sun'} onClick={toggleTheme} />
-        <Button kind="tonal" icon="plus" onClick={() => { if (!studioPage) navigate('/'); startNew(); }}
+        <Button className="new-invoice-action" kind="filled" icon="plus" onClick={() => { if (!studioPage) navigate('/'); startNew(); }}
           disabled={busy}>New invoice</Button>
       </div></div>
     </header>
-    <FinancialRevision.Provider value={financialRevision}>
+    <FinancialRevision.Provider value={financialRevision + ":" + refreshRevision}>
     {route ? <InvoiceBook route={route} navigate={navigate} openDraft={openBookDraft} deleteDraft={deleteBookDraft} />
       : path === '/products' || path === '/customers' ? <CatalogPage key={path} kind={path === '/products' ? 'products' : 'customers'} navigate={navigate} />
       : path === '/reports' ? <ReportsPage />
@@ -562,7 +637,7 @@ function Studio({ initial }: { initial: Initial }) {
         linkedNumberHint={initial.mobileLink ? draftExpired ? 'Earlier-dated request preserved. Review the saved draft before preparing a new invoice.'
           : draftPending ? 'Waiting for the phone to finalize this draft.'
           : authorityHolder === 'desktop' ? (currentProposal?.number
-            ? 'Local invoice number. Finalizes and saves directly on Windows.'
+            ? 'Ready to finalize on Windows.'
             : currentProposal?.reason ?? 'Checking local invoice sequence.')
           : currentProposal?.linked?.dateMismatch ? 'Current business-date sequence shown. Update the saved draft before finalizing.'
           : currentProposal?.number ? 'Verified phone sequence.'
@@ -601,9 +676,17 @@ function Studio({ initial }: { initial: Initial }) {
       save={save} exportPdf={exportPdf} issue={print} />
     </>}
     </FinancialRevision.Provider>
-    {notice && <div className={'notice' + (notice.error ? ' notice-error' : '')} role={notice.error ? 'alert' : 'status'}>
-      <span>{notice.text}</span><IconButton label="Dismiss message" icon="close" onClick={() => setNotice(undefined)} />
-    </div>}
+    <div className="notice-stack" aria-label="Notifications">
+      {notices.map(notice=><div key={notice.id} className={'notice' + (notice.error ? ' notice-error' : '')} role={notice.error ? 'alert' : 'status'}>
+        <div className="notice-body"><span>{notice.text}</span>
+          {notice.downloadToken && <div className="notice-actions">
+            <button type="button" onClick={()=>window.location.assign('/desktop-command/download/'+notice.downloadToken+'/file')}>Open file</button>
+            <button type="button" onClick={()=>window.location.assign('/desktop-command/download/'+notice.downloadToken+'/folder')}>Open folder</button>
+          </div>}
+          {notice.update && <button type="button" onClick={()=>openPage('/settings#updates')}>View update</button>}
+        </div><IconButton label="Dismiss message" icon="close" onClick={() => dismissNotice(notice.id)} />
+      </div>)}
+    </div>
     {modal?.type === 'choices' && <Dialog title={modal.title} close={close}><Choices modal={modal} /></Dialog>}
     {modal?.type === 'profile' && <ProfileDialog profile={profile} states={states} busy={busy} close={close} mobileLink={initial.mobileLink} edition={initial.edition}
       save={value => run(async () => { setProfile(await api<Profile>('profile', value)); if (isProduction()) setProductionStatus(await api<Initial['productionStatus']>('production-status')); close(); inform('Business profile saved.'); })} />}

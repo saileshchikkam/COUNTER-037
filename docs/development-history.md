@@ -32,3 +32,7 @@ Record meaningful changes to workflow, schema, numbering, calculations, template
 ## Phase 05F — shared product family (0.6.0-dev)
 
 Public and private applications use shared Windows and Android source, separate manifests and branding, distinct data and protocol namespaces, and one active numbering authority per ecosystem. The private installation and financial archive remain recoverable. Public clean-source Windows and Android development builds reproduced successfully. The Windows upgrade guard prevents replacement while the private UI or worker runs; public financial recovery requires the original witness ledger. See [Phase 05F audit](audits/COUNTER-MOBILE-PHASE05F.md) and [edition architecture](edition-architecture.md). Physical acceptance and production approval remain incomplete.
+
+## Phase 05G — product refinement (0.6.1-dev / 0.6.2-dev)
+
+Shared design improvements, refresh and draft protection, native export notifications, GST-rate presentation, Excel formatting and signed update workflow are integrated. The original 0.6.1 physical verification is retained; 0.6.2 consolidates standalone public Android setup and recovery/edition safeguards. The local private evidence retains the recovery checkpoints and package verification. See [Phase 05G acceptance](audits/COUNTER-MOBILE-PHASE05G.md). Production and Phase 06 remain gated.

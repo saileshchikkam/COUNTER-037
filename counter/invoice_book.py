@@ -57,7 +57,9 @@ def invoice_rows(store, first, last):
         FROM invoices i JOIN invoice_items n ON n.invoice_id=i.id
         WHERE i.issue_date BETWEEN ? AND ? GROUP BY n.invoice_id,rate
     """, (first, last))
+    item_rates = {}
     for row in counts:
+        item_rates.setdefault(row['invoice_id'], []).append(row['rate'])
         taxes[row['invoice_id']][row['rate']]['lines'] = row['lines']
     rows = store.db.execute("""
         SELECT i.id,coalesce(i.display_number,i.number) AS number,i.issue_date,i.party,i.gross,i.taxable,i.tax,i.igst,
@@ -70,7 +72,7 @@ def invoice_rows(store, first, last):
     for row in rows:
         rates = taxes.get(row['id'], {})
         yield dict(id=row['id'], number=row['number'], date=row['issue_date'], party=json.loads(row['party']),
-                   gross=row['gross'], taxable=row['taxable'], tax=row['tax'], rates=list(rates),
+                   gross=row['gross'], taxable=row['taxable'], tax=row['tax'], rates=sorted(set(item_rates.get(row['id'], []))),
                    tax_type='interstate' if row['igst'] is not None else 'intrastate',
                    status='voided' if row['at'] else 'issued', void_reason=row['reason'], void_at=row['at'],
                    original_number=row['original_number'], tax_snapshot=rates)

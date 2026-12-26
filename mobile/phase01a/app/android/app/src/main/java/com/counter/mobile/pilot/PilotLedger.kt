@@ -890,6 +890,19 @@ internal class PilotLedger(
 
     fun requireUpdateRecovery() {
         val db = readableDatabase
+        val local = state(db)
+        if(BuildConfig.EDITION_ID == "public" && (local == null || (!local.enrollment.ready && local.enrollment.endpoint.pin.isEmpty()))) {
+            val receipts = db.rawQuery("SELECT COUNT(*) FROM invoices", null).use { it.moveToFirst(); it.getLong(0) }
+            val outstanding = db.rawQuery("SELECT COUNT(*) FROM local_intent", null).use { it.moveToFirst(); it.getLong(0) }
+            check(receipts == 0L && outstanding == 0L) {
+                "Standalone financial history requires a verified recovery checkpoint before installing an update."
+            }
+            if(local != null) validateFence(db, local)
+            check(db.rawQuery("PRAGMA quick_check", null).use { it.moveToFirst(); it.getString(0) } == "ok") {
+                "The local billing database requires recovery before installing an update."
+            }
+            return
+        }
         val state = requireState(db)
         val (cursor, head) = validateFence(db, state)
         val proof = saved(db, "update-recovery")?.let(::JSONObject)

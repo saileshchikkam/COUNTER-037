@@ -4,7 +4,7 @@
   "productName": "YOUR BUSINESS NAME",
   "subtitle": "GST Billing Studio",
   "editionLabel": "Private edition",
-  "version": "0.6.0-dev",
+  "version": "0.6.2-dev",
   "protocolVersion": 2,
   "markStyle": "monochrome",
   "allowProfileSetup": true,
@@ -27,7 +27,7 @@
   },
   "android": {
     "applicationId": "com.counter.mobile.pilot",
-    "versionCode": 14,
+    "versionCode": 16,
     "appName": "COUNTER Mobile Pilot",
     "databaseName": "counter-synthetic-pilot.db",
     "downloadSubdir": "COUNTER",

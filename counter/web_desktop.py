@@ -13,9 +13,9 @@ from urllib.request import ProxyHandler, Request, build_opener
 from uuid import UUID
 
 from PySide6.QtCore import QLockFile, QProcess, QProcessEnvironment, QTimer, QUrl
-from PySide6.QtGui import QIcon, QKeySequence, QShortcut
+from PySide6.QtGui import QDesktopServices, QIcon, QKeySequence, QShortcut
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineUrlRequestInterceptor
+from PySide6.QtWebEngineCore import QWebEngineDownloadRequest, QWebEnginePage, QWebEngineProfile, QWebEngineUrlRequestInterceptor
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow, QMessageBox
 
@@ -85,6 +85,7 @@ class Window(QMainWindow):
         self.private_pilot = private_pilot
         self.update_requested = False
         self.update_handoff = None
+        self.completed_downloads = {}
         self.profile = QWebEngineProfile(self)
         self.requests = LocalRequests(url, self.profile, token)
         self.profile.setUrlRequestInterceptor(self.requests)
@@ -110,10 +111,36 @@ class Window(QMainWindow):
             require(not target.exists() and target.resolve() == target, 'The destination already exists.')
             download.setDownloadDirectory(str(folder))
             download.setDownloadFileName(target.name)
+            download.isFinishedChanged.connect(lambda: self.download_finished(download, target))
             download.accept()
         except (OSError, BillingError):
             download.cancel()
-            QMessageBox.warning(self, 'Download unavailable', 'Check access to the local downloads folder and try again.')
+            self.notify_download('Export failed. Check the Downloads folder and try again.', error=True)
+
+    def notify_download(self, text, *, error=False, token=None):
+        payload = json.dumps({'text': text, 'error': error, 'downloadToken': token})
+        self.page.runJavaScript(f"document.dispatchEvent(new CustomEvent('counter:notification', {{detail: {payload}}}));")
+
+    def download_finished(self, download, target):
+        if not download.isFinished():
+            return
+        state = download.state()
+        if state == QWebEngineDownloadRequest.DownloadState.DownloadCancelled:
+            return
+        try:
+            require(state == QWebEngineDownloadRequest.DownloadState.DownloadCompleted and
+                    target.resolve() == target and target.is_file() and target.stat().st_size > 0 and
+                    target.stat().st_size == download.receivedBytes(),
+                    'The exported file could not be verified.')
+        except (OSError, BillingError):
+            self.notify_download('Export failed. Check the Downloads folder and try again.', error=True)
+            return
+        token = token_hex(16)
+        self.completed_downloads[token] = target
+        while len(self.completed_downloads) > 16:
+            del self.completed_downloads[next(iter(self.completed_downloads))]
+        label = 'PDF exported' if target.suffix.casefold() == '.pdf' else 'Excel report exported' if target.suffix.casefold() == '.xlsx' else 'File downloaded'
+        self.notify_download(f'{label} · {target.name}', token=token)
 
     def closeEvent(self, event):
         if self.allow_close:
@@ -179,8 +206,17 @@ class Window(QMainWindow):
         self.showMaximized() if self.isFullScreen() else self.showFullScreen()
 
     def command(self, path):
+        download = re.fullmatch(r'/desktop-command/download/([0-9a-f]{32})/(file|folder)', path)
+        if download and self.requests.token:
+            target = self.completed_downloads.get(download[1])
+            if target and target.is_file() and target.resolve() == target:
+                selected = target if download[2] == 'file' else target.parent
+                if QDesktopServices.openUrl(QUrl.fromLocalFile(str(selected))):
+                    return
+            self.notify_download('The exported file could not be opened.', error=True)
+            return
         if path == '/desktop-command/update' and self.private_pilot and self.requests.token and not (self.printing or self.closing):
-            approval = QMessageBox.question(self, 'Install private update?',
+            approval = QMessageBox.question(self, 'Install verified update?',
                 'Billing Studio will save your draft, verify a recovery backup and close before opening Windows Setup.')
             if approval == QMessageBox.StandardButton.Yes:
                 self.update_requested = True
@@ -252,7 +288,7 @@ def release_desktop(app, root, documents, *, production=False, mobile_arguments=
         existing = QLocalSocket()
         existing.connectToServer(activation)
         require(existing.waitForConnected(3000), 'COUNTER-037 is already starting or closing this store. Try again shortly.')
-        return 0
+        return 0, None
 
     activator = QLocalServer()
     activator.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
@@ -302,24 +338,38 @@ def release_desktop(app, root, documents, *, production=False, mobile_arguments=
     finally:
         if channel:
             channel.abort()
-        if not worker.waitForFinished(6000):
+        graceful = worker.waitForFinished(6000)
+        if not graceful:
+            graceful = worker.waitForFinished(10000)
+        if not graceful:
             worker.terminate()
             if not worker.waitForFinished(1500):
                 worker.kill()
                 worker.waitForFinished(2000)
         lock.unlock()
-    if (mobile_arguments is not None or enable_link) and window.update_handoff:
-        from .storage import file_hash
-        import os
-        package = Path(window.update_handoff['path'])
-        staging = (root.parent / 'update-staging').resolve()
-        if package.parent == staging and package.resolve() == package and package.is_file() and (
-                file_hash(package) == window.update_handoff['sha256']):
-            try:
-                os.startfile(str(package))
-            except OSError:
-                QMessageBox.warning(None, 'Update paused', 'Windows could not open the verified installer.')
-    return result
+    handoff = window.update_handoff if (mobile_arguments is not None or enable_link) and graceful else None
+    if window.update_handoff and not graceful:
+        QMessageBox.warning(None, 'Update paused', 'The billing worker did not shut down normally. Reopen Billing Studio and retry.')
+    return result, handoff
+
+
+def launch_verified_update(root, documents, handoff, *, public):
+    # Called only after the UI and worker release their shared installer mutex.
+    if not handoff:
+        return
+    from .storage import file_hash
+    import subprocess
+    package = Path(handoff['path'])
+    staging = (root.parent / 'update-staging').resolve()
+    try:
+        require(package.parent == staging and package.resolve() == package and package.is_file() and
+                file_hash(package) == handoff['sha256'], 'The verified installer changed. Download it again.')
+        arguments = [str(package), '/DIR=' + str(Path(sys.executable).parent)]
+        if public:
+            arguments.extend(['/STOREMODE=reconnect', '/DATADIR=' + str(documents)])
+        subprocess.Popen(arguments)
+    except (OSError, ValueError):
+        QMessageBox.warning(None, 'Update paused', 'Windows could not open the verified installer. Reopen Billing Studio and retry.')
 
 
 def launch(root, port):

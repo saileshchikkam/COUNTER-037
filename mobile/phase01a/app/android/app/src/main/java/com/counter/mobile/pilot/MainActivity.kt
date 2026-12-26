@@ -10,6 +10,11 @@ class MainActivity : ReactActivity() {
         window.isNavigationBarContrastEnforced = false
     }
 
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+    }
+
     override fun getMainComponentName(): String = "CounterMobilePilot"
 
     override fun createReactActivityDelegate(): ReactActivityDelegate =

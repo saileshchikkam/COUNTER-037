@@ -1806,6 +1806,12 @@ class MobileLink:
             image.save(rendered)
             return {**status, 'code': payload, 'qr': 'data:image/svg+xml;base64,' + b64encode(rendered.getvalue()).decode('ascii'),
                     'expiresIn': max(0, int(self.witness.deadline - monotonic())) if route == 'pair' else None}
+        elif action == 'link-refresh':
+            # A refresh is only a wake hint. It never alters authority or enrollment.
+            self.next_network_check = 0
+            self.refresh_network()
+            if self.server is not None:
+                self.witness.notify_phone()
         elif action == 'link-sync':
             require(self.server is not None, 'Open Desktop Link and bring the paired phone app to the foreground.')
             self.witness.notify_phone()

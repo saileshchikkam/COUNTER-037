@@ -463,6 +463,8 @@ class Billing:
 
     def action(self, action, data):
         store = self.store
+        if action == 'refresh-state':
+            return {'profile': store.profile(), 'preferences': self.preferences()}
         if action.startswith('private-'):
             require(self.mobile_link is not None, 'Private maintenance is available only in the linked pilot.')
             if action == 'private-update-status':
@@ -491,7 +493,7 @@ class Billing:
                         'pendingImports': health.get('pendingImports', 0), 'pendingDocuments': health.get('pendingDocuments', 0),
                         'update': self.private_updates.status()['state'], 'backup': bool(self.linked_vault.status().get('verified'))}
         if action.startswith('link-'):
-            require(self.mobile_link is not None, 'Desktop Link is available only in the private pilot.')
+            require(self.mobile_link is not None, 'Desktop Link is available in linked billing installations.')
             result = self.mobile_link.action(action, data)
             return {**result, **self.mobile_link.financial_status(store),
                     'numbering': self.mobile_link.number_status(self.mobile_link.witness.today())}
@@ -803,8 +805,7 @@ class Handler(BaseHTTPRequestHandler):
         body = target.read_bytes()
         if name == 'index.html':
             billing = self.server.billing
-            is_priv = billing.edition['editionId'] == 'private'
-            brand = (billing.edition['productName'] if is_priv and billing.mobile_link else '') or billing.store.profile()['name'] or billing.edition['productName'] or 'COUNTER-037'
+            brand = billing.edition['productName'] or 'COUNTER-037'
             body = body.replace(b'__COUNTER_BRAND__', escape(brand, quote=True).encode('utf-8'))
             body = body.replace(b'__COUNTER_MARK_STYLE__', mark_style().encode('ascii'))
             body = body.replace(b'__COUNTER_MODE__', self.server.billing.mode.encode('ascii'))
@@ -889,6 +890,7 @@ class LocalServer(HTTPServer):
             self.billing.mobile_link.refresh_network()
             self.billing.mobile_link.drain(self.billing)
             self.billing.linked_vault.tick()
+            self.billing.private_updates.tick()
 
 
 def serve(port, root, *, desktop=None, mode=DEVELOPMENT, mobile_pilot=False, mobile_lab=False, edition=None):

@@ -4,7 +4,7 @@ export const scheme = {
   light: {canvas: '#F5F5F5', surface: '#FFFFFF', border: '#DADADA', outline: '#707070',
     primary: '#171717', muted: '#404040', onPrimary: '#FFFFFF', warning: '#8A3917', selected: '#E5E5E5'},
   dark: {canvas: '#101010', surface: '#1C1C1C', border: '#383838', outline: '#8B8B8B',
-    primary: '#F5F5F5', muted: '#D0D0D0', onPrimary: '#171717', warning: '#FFAC86', selected: '#383838'},
+    primary: '#FFFFFF', muted: '#D0D0D0', onPrimary: '#171717', warning: '#FFAC86', selected: '#383838'},
 };
 export type Theme = typeof scheme.light;
 

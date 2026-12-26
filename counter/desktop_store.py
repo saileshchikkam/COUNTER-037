@@ -97,6 +97,22 @@ def checked_database(root, mode=CANDIDATE, *, legacy=False):
 
 
 @contextmanager
+def upgrade_guard(name):
+    """Keep Setup blocked until both the UI and its local financial worker exit."""
+    if sys.platform != 'win32':
+        yield
+        return
+    api = ctypes.windll.kernel32
+    api.CreateMutexW.restype = ctypes.c_void_p
+    mutex = api.CreateMutexW(None, False, ctypes.c_wchar_p('Local\\' + name))
+    require(mutex, 'Could not register this running desktop application with Windows.')
+    try:
+        yield
+    finally:
+        api.CloseHandle(ctypes.c_void_p(mutex))
+
+
+@contextmanager
 def exclusive_store(folder):
     lock = QLockFile(str(folder / 'studio.lock'))
     require(lock.tryLock(0), 'Close COUNTER-037 normally before changing its installation.')

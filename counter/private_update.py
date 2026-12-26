@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from pathlib import Path
 from threading import Lock, Thread
+from time import monotonic
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPSHandler, HTTPRedirectHandler, ProxyHandler, Request, build_opener
@@ -183,6 +184,9 @@ class UpdateTask:
                       'edition': self.edition_id, 'channel': self.channel, 'product': self.product}
         self.release = None
         self.package = None
+        self.session_access = None
+        self.session_until = 0.0
+        self.next_check = 0.0
 
     def status(self):
         with self.lock:
@@ -190,11 +194,30 @@ class UpdateTask:
 
     def submit(self, action, access):
         require(action in ('check', 'download'), 'Unsupported update action.')
+        require(self.config.is_file(), 'The update service is not configured.')
         with self.lock:
             require(self.state['state'] not in ('checking', 'downloading'), 'An update operation is already running.')
+            self.session_access = access
+            self.session_until = monotonic() + 1800
+            self.next_check = monotonic() + 900
             self.state.update(state='checking' if action == 'check' else 'downloading', progress=0, message='')
         Thread(target=self.run, args=(action, access), daemon=True).start()
         return self.status()
+
+    def tick(self):
+        # Only poll during an explicitly authorized, short-lived in-memory session.
+        # Never download automatically or interrupt a verified pending installer.
+        with self.lock:
+            now = monotonic()
+            if not self.session_access or now >= self.session_until:
+                self.session_access = None
+                return
+            if now < self.next_check or self.state['state'] not in ('current', 'error'):
+                return
+            access = self.session_access
+            self.next_check = now + 900
+            self.state.update(state='checking', progress=0, message='')
+        Thread(target=self.run, args=('check', access), daemon=True).start()
 
     def run(self, action, access):
         try:
@@ -225,7 +248,7 @@ class UpdateTask:
         except (BillingError, OSError, ValueError, KeyError, TypeError) as error:
             with self.lock:
                 self.state.update(state='error', message=str(error) if isinstance(error, BillingError)
-                                  else 'Could not check or download the private update. Try again online.')
+                                  else 'Could not check or download the update. Try again online.')
 
 
 

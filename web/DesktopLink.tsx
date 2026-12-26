@@ -107,8 +107,8 @@ export function DesktopLinkSettings({ edition }: { edition?: EditionInfo }) {
         </div>
         <dl className="sp-kv-grid">
           <div><dt>Primary system</dt><dd>{edition?.name ?? 'COUNTER-037'} · Windows</dd></div>
-          <div><dt>Trusted companion</dt><dd>{link.device ? `Android phone (${link.device})` : 'Not paired (standalone Windows)'}</dd></div>
-          <div><dt>Active billing device</dt><dd>{link.authorityHolder === 'phone' ? 'Phone (Shop companion)' : 'Windows (Primary)'} · rev {link.authorityRevision ?? 1}</dd></div>
+          <div><dt>Trusted companion</dt><dd>{link.device ? 'Android phone' : 'Not paired'}</dd></div>
+          <div><dt>Active billing device</dt><dd>{link.authorityHolder === 'phone' ? 'Phone (Shop companion)' : 'Windows (Primary)'}</dd></div>
           <div><dt>Last synchronized</dt><dd>{link.lastSync ? new Date(link.lastSync).toLocaleString() : 'Never'}</dd></div>
           <div>
             <dt>{numbering?.currentNext ? 'Next invoice number' : numbering?.lastKnown ? 'Last known invoice' : 'Next invoice'}</dt>
@@ -128,7 +128,7 @@ export function DesktopLinkSettings({ edition }: { edition?: EditionInfo }) {
           {!!link.pendingTarget && (
             <Button kind="text" disabled={busy} onClick={() => void run('link-handover-cancel')}>Cancel handover</Button>
           )}
-          <Button kind="outlined" disabled={busy} onClick={() => void run('link-status')}>Refresh connection</Button>
+          <Button kind="outlined" disabled={busy} onClick={() => void run('link-refresh')}>Refresh connection</Button>
           {!link.port && <>
             <Select className="sp-compact-select" label="Local network" value={choice} options={link.addresses.map(ip => [ip, ip])} onValue={setAddress} />
             <Button kind="filled" disabled={busy || !choice} onClick={() => void run('link-connect', { address: choice })}>Connect mobile device</Button>
@@ -171,7 +171,9 @@ export function DesktopLinkSettings({ edition }: { edition?: EditionInfo }) {
         <dl className="sp-kv-grid">
           <div><dt>Local endpoint</dt><dd className="sp-mono">{link.port ? `${link.address}:${link.port}` : 'Paused'}</dd></div>
           <div><dt>Transport</dt><dd>Pinned TLS (local network)</dd></div>
-          <div><dt>Protocol</dt><dd>v{link.protocolVersion ?? 2} (bidirectional witness)</dd></div>
+          <div><dt>Protocol</dt><dd>v{link.protocolVersion ?? 2}</dd></div>
+          <div><dt>Trusted device identifier</dt><dd>{link.device ?? 'Not paired'}</dd></div>
+          <div><dt>Authority revision</dt><dd>{link.authorityRevision ?? 1}</dd></div>
           <div><dt>Key protection</dt><dd>{link.dpapiProtected ? 'Windows DPAPI sealed' : 'Legacy PEM'}</dd></div>
           <div><dt>Ledger checkpoint</dt><dd className="sp-mono">{numbering?.cursor ?? link.witnessed}</dd></div>
           <div><dt>Authority receipts witnessed</dt><dd>{link.witnessed}</dd></div>

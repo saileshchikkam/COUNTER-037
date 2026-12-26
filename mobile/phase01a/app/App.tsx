@@ -1,13 +1,13 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {
   AccessibilityInfo, Animated, AppState, BackHandler, DeviceEventEmitter, FlatList, Image, Keyboard, KeyboardAvoidingView, NativeModules, PermissionsAndroid,
-  Platform, Pressable, ScrollView, Share, StatusBar, Text, View, useColorScheme,
+  Platform, Pressable, RefreshControl, ScrollView, Share, StatusBar, Text, View, useColorScheme,
 } from 'react-native';
 import {SafeAreaProvider, SafeAreaView, useSafeAreaInsets} from 'react-native-safe-area-context';
 import {mobileStyles, scheme} from './precision';
 import states from './states.json';
 import {Icon, OutlinedField, Selection} from './Components';
-import {currency as money, financialYear, readableDate, monthLabel, activeDestination} from './presentation';
+import {currency as money, financialYear, readableDate, monthLabel, activeDestination, gstRates} from './presentation';
 
 type Party = {name?: string; address?: string; gstin?: string; mobile?: string};
 type Item = {description: string; hsn: string; quantity: string; unit: string; price: string;
@@ -43,7 +43,7 @@ type Pilot = {
   systemBars(dark:boolean):void; downloadPermissionNeeded(): Promise<boolean>; notifyLastDownload(): Promise<null>; downloadedPdf(share:boolean):Promise<string>;
   updateConfigured(): Promise<boolean>; pickDate(value:string):Promise<string|null>; pdfThumbnail(id:string):Promise<string|null>;
   updateCheck(access: string, download: boolean): Promise<string>;
-  updateProgress(): Promise<number>; updateInstall(): Promise<string>; diagnostics(): Promise<string>;
+  updateProgress(): Promise<number>; updateInstall(): Promise<string>; consumeUpdateIntent(): Promise<boolean>; diagnostics(): Promise<string>;
   status(): Promise<string>;
   page(kind: string, query: string, offset: number, year: number, month: string): Promise<string>;
   catalogRecord(kind: string, id: string): Promise<string>; scanQr(): Promise<string | null>; pair(qr: string): Promise<string>;
@@ -130,7 +130,7 @@ function Workspace() {
   const [numInitKey,setNumInitKey]=useState('');
   useEffect(()=>{
     const n=status?.numbering;
-    if(screen==='Invoice Settings'&&n&&numInitKey!==`${n.year}:${n.revision}`){
+    if(screen==='Invoice Settings'&&n&&!numInitKey){
       setNumInitial(String(Math.max(n.config.initial,(n.lastIssuedOrdinal??0)+1)));
       setNumPadding(String(n.config.padding));
       setNumPad(n.config.pad);
@@ -153,7 +153,7 @@ function Workspace() {
   const [profInitKey,setProfInitKey]=useState('');
   useEffect(()=>{
     const p=status?.profile;
-    if(screen==='Business Profile'&&p&&profInitKey!==String(status?.profileRevision??0)){
+    if(screen==='Business Profile'&&p&&!profInitKey){
       setProfName(p.name??'');
       setProfGstin(p.gstin??'');
       setProfAddress(p.address??'');
@@ -192,6 +192,7 @@ function Workspace() {
   const [releaseAccess, setReleaseAccess] = useState('');
   const [pilotUpdate, setPilotUpdate] = useState<PilotUpdate>();
   const [updateBusy, setUpdateBusy] = useState(false);
+  const updateFlight=useRef(false);
   const [updateBytes, setUpdateBytes] = useState(0);
   const [diagnostic, setDiagnostic] = useState('');
   useEffect(() => {
@@ -202,6 +203,8 @@ function Workspace() {
   const [notice, setNotice] = useState('');
   const draftRef=useRef<Draft|undefined>(undefined);
   const [busy, setBusy] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const refreshFlight=useRef(false);
   const inFlight = useRef<Promise<void> | null>(null);
   const commandPending = useRef(false);
   const paired = useRef(false);
@@ -259,6 +262,25 @@ function Workspace() {
     return ()=>{active=false;clearTimeout(timer);subscription.remove();network.remove();};
   }, [update]);
 
+  const refreshAll = async () => {
+    if (refreshFlight.current || commandPending.current || keyboardOpen) return;
+    refreshFlight.current=true; setRefreshing(true);
+    try {
+      await update(async()=>{
+        if (!paired.current) { const raw=await pilot.status(); setNotice('Refreshed locally'); return raw; }
+        try {
+          await allowNetwork();
+          const raw=await pilot.syncNow();
+          const result=JSON.parse(raw) as Status;
+          setNotice(result.conflictCount||result.catalogConflicts?.length?'Review synchronization conflicts':result.connected ? (result.pending||result.catalogPending||result.libraryPending?'Updated · Synchronization pending':'Synchronized'):'Refreshed locally · Unable to connect');
+          return raw;
+        } catch {
+          const raw=await pilot.status(); setNotice('Refreshed locally · Unable to connect'); return raw;
+        }
+      });
+    } finally { refreshFlight.current=false; setRefreshing(false); }
+  };
+
   const change = (patch: Partial<Draft>) => {
     const current = draftRef.current ?? draft;
     if (!current) return;
@@ -267,15 +289,26 @@ function Workspace() {
     setDraft(next);
     void pilot.saveBill(JSON.stringify(next)).catch(() => setNotice('The draft could not be saved.'));
   };
-  const checkUpdate = async (download: boolean) => {
-    if (updateBusy) return;
-    setUpdateBusy(true); setUpdateBytes(0); setNotice('');
-    try { setPilotUpdate(JSON.parse(await pilot.updateCheck(releaseAccess, download)) as PilotUpdate); }
-    catch (failure) { setNotice(failure instanceof Error ? failure.message : 'The update could not be verified.'); }
-    finally { setUpdateBusy(false); }
+  const checkUpdate = async (download: boolean, quiet=false) => {
+    if (updateFlight.current) return;
+    updateFlight.current=true;setUpdateBusy(true); setUpdateBytes(0); if(!quiet)setNotice('');
+    try {
+      const checked=JSON.parse(await pilot.updateCheck(releaseAccess, download)) as PilotUpdate; setPilotUpdate(checked);
+      if(checked.state==='available')setNotice('Update available · '+checked.latest);
+      if(checked.state==='ready')setNotice('Update downloaded · '+checked.latest);
+    }
+    catch (failure) { if(!quiet)setNotice(failure instanceof Error ? failure.message : 'The update could not be verified.'); }
+    finally { updateFlight.current=false;setUpdateBusy(false); }
   };
+  useEffect(()=>{
+    if(!configured||!releaseAccess||pilotUpdate?.state!=='current')return;
+    const timer=setInterval(()=>{
+      if(AppState.currentState==='active'&&!commandPending.current&&['Home','Settings','Software Updates'].includes(screen))void checkUpdate(false,true);
+    },15*60*1000);
+    return ()=>clearInterval(timer);
+  },[configured,releaseAccess,pilotUpdate?.state,screen]);
   const currentDraft = draftRef.current ?? draft;
-  const navigate=(next:Screen)=>{Keyboard.dismiss();setScreen(next);setNotice('');setSearch('');setOffset(0);setPage({rows:[],more:false});};
+  const navigate=(next:Screen)=>{Keyboard.dismiss();if(next==='Invoice Settings')setNumInitKey('');if(next==='Business Profile')setProfInitKey('');setScreen(next);setNotice('');setSearch('');setOffset(0);setPage({rows:[],more:false});};
   const show=(next:Screen)=>{
     if(screen===next)return;
     if(screen==='Settings')setOrigin('Settings');
@@ -290,6 +323,15 @@ function Workspace() {
     goTab('Home');return true;
   };
   const goBack=()=>{if(keyboardOpen){Keyboard.dismiss();return true;}return popScreen();};
+  useEffect(()=>{
+    let active=true;
+    const openUpdates=()=>void pilot.consumeUpdateIntent().then(open=>{
+      if(active&&open){history.current=['Settings'];setOrigin('Settings');navigate('Software Updates');}
+    }).catch(()=>{});
+    openUpdates();
+    const listener=AppState.addEventListener('change',value=>{if(value==='active')openUpdates();});
+    return ()=>{active=false;listener.remove();};
+  },[]);
   useEffect(()=>{const back=BackHandler.addEventListener('hardwareBackPress',goBack);return ()=>back.remove();},[screen,keyboardOpen]);
   const newBill=()=>{
     if(currentDraft&&(currentDraft.items.length||Object.values(currentDraft.party).some(Boolean))){goTab('Billing');return;}
@@ -380,6 +422,7 @@ function Workspace() {
         const result=(JSON.parse(raw) as Status).download;
         if(!result)throw Error('Could not verify the downloaded PDF.');
         setDownloaded(result);
+        setNotice('PDF downloaded · '+result.name);
         if(await pilot.downloadPermissionNeeded().catch(()=>false)){
           const permission=await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS).catch(()=>null);
           if(permission===PermissionsAndroid.RESULTS.GRANTED)void pilot.notifyLastDownload();
@@ -399,11 +442,12 @@ function Workspace() {
     : !status.connected ? 'Offline — saved on phone'
     : status.pending ? 'Invoices awaiting synchronization'
     : (status.catalogPending || status.libraryPending) ? 'Library updates awaiting synchronization' : 'All invoices synced';
+  const ratesLabel=(receipt:Receipt)=>gstRates(receipt.draft?.items);
   const receiptRow=(receipt:Receipt)=><Pressable key={receipt.id} style={s.detailRow} accessibilityRole="button" onPress={()=>openReceipt(receipt)}>
     <Icon name="invoices" color={theme.primary}/><View style={{flex:1,gap:4}}>
       <Text style={s.strong}>{receipt.number} · {receipt.customer||'Walk-in customer'}</Text>
       <Text style={s.label}>{readableDate(receipt.date)} · {archive(receipt.id)==='cached'?'Original saved':archive(receipt.id)==='ready'?'Original on desktop':'Original pending'}</Text>
-      <Text style={s.strong}>{money(receipt.grossPaise)}</Text></View><Icon name="chevron" color={theme.primary}/>
+      {!!ratesLabel(receipt)&&<Text style={s.label}>GST {ratesLabel(receipt)}</Text>}<Text style={s.strong}>{money(receipt.grossPaise)}</Text></View><Icon name="chevron" color={theme.primary}/>
   </Pressable>;
   let content: React.ReactNode;
   switch (screen) {
@@ -536,7 +580,8 @@ function Workspace() {
             <Text style={s.strong}>{money(preview?.result.totals[key])}</Text></View>)}
         {description(preview?.words ?? '')}
       </>)}
-      {action('Finalize synthetic invoice', issue, false, busy || !status?.ready)}
+      {description('Development invoice · not for business use')}
+      {action('Finalize invoice', issue, false, busy || !status?.ready)}
       {!status?.ready && description(status?.reason ?? 'The phone authority is unavailable.')}
       {action('Back to Billing', () => goTab('Billing'), true)}
       </>;
@@ -552,8 +597,10 @@ function Workspace() {
       content=selected?<>{title('Invoice '+selected.number)}{section(<>
         {description(readableDate(selected.date))}<Text style={s.strong}>{selected.customer||'Walk-in customer'}</Text>
         {description('Grand total')}<Text style={s.heroValue}>{money(selected.grossPaise)}</Text>
+        {!!ratesLabel(selected)&&description('GST '+ratesLabel(selected))}
         {description(archive(selected.id)==='cached'?'Original PDF saved on this phone.':archive(selected.id)==='ready'?'Original PDF available from desktop.':archive(selected.id)==='retry'?'Original PDF is pending. Open PDF to retry.':'Original PDF pending. Reconnect to Desktop Link.')}
       </>)}
+        {action('New invoice',newBill,false,busy,'plus')}
         {([['Open','Download'],['Share','Print']] as const).map(labels=><View key={labels[0]} style={[s.row,{alignItems:'stretch'}]}>{labels.map(value=>
           <View key={value} style={{flex:1,minWidth:130}}>{action(value+' PDF',()=>pdf(selected,value.toLowerCase()),value!=='Open',busy||!['ready','cached','retry'].includes(archive(selected.id)??'')||(archive(selected.id)==='ready'&&!status?.connected),value==='Open'?'invoices':value.toLowerCase(),true)}</View>)}</View>)}
         {pdfBusy==='download'&&<Text accessibilityLiveRegion="polite" style={s.label}>Downloading and verifying original PDF…</Text>}
@@ -586,7 +633,7 @@ function Workspace() {
       break;
     case 'Business Profile':
       content=<>{title('Business Profile')}{(status?.allowStandaloneProfile&&!status?.paired)?section(<>
-        {description('Public preview uses synthetic series TST. Link with Windows later from Desktop Link to synchronize.')}
+        {description('Development profile · production billing requires approval.')}
         {field('Business name',profName,setProfName)}
         {field('Business GSTIN',profGstin,setProfGstin)}
         {field('Address',profAddress,setProfAddress,{multiline:true})}
@@ -595,6 +642,7 @@ function Workspace() {
         {field('Bank details',profBank,setProfBank,{multiline:true})}
         {field('Terms and conditions',profTerms,setProfTerms,{multiline:true})}
         {action('Save business profile',()=>void update(async()=>{
+          if(profInitKey!==String(status?.profileRevision??0))throw Error('The business profile changed. Reopen Settings and review before saving.');
           const saved=await pilot.saveProfile(JSON.stringify({
             name:profName.trim(),gstin:profGstin.trim().toUpperCase(),address:profAddress.trim(),
             phone:profPhone.trim(),state:profState,series:'TST',bank:profBank.trim(),terms:profTerms.trim(),
@@ -608,7 +656,7 @@ function Workspace() {
         {['gstin','address','state','phone','bank','terms'].map(key=>status?.profile?.[key]?
           <View key={key}>{description(({gstin:'GSTIN',address:'Address',state:'State',phone:'Contact',bank:'Bank details',terms:'Invoice terms'} as Record<string,string>)[key])}
           <Text style={s.body}>{key==='state'?(states as Record<string,string>)[status.profile[key]]??status.profile[key]:status.profile[key]}</Text></View>:null)}
-        {description('Profile revision '+(status?.profileRevision??'\u2014'))}</>)}</>;
+</>)}</>;
       break;
     case 'Invoice Settings': {
       const n=status?.numbering;
@@ -626,10 +674,10 @@ function Workspace() {
         {section(<>
           {description(n?.next?'Verified next invoice':'Next invoice')}
           <Text style={s.value}>{n?.next??status?.next??'Awaiting verification'}</Text>
-          {description(`Financial year ${n?.label??status?.year??'\u2014'} · Revision ${n?.revision??1}`)}
+          {description(`Financial year ${n?.label??status?.year??'\u2014'}`)}
           {description(`Active billing device: ${status?.authorityLabel??'Windows'}`)}
           {description(`Last issued: ${n?.lastIssued??'None'}`)}
-          {description(`Synchronization: ${status?.standalone?'Standalone phone storage':status?.connected?'Connected with Windows':'Offline — syncs when connected'}`)}
+
         </>)}
         {section(<>
           {sectionTitle('Numbering preferences')}
@@ -648,12 +696,13 @@ function Workspace() {
           {description(`Upcoming sequence: ${previewSeq.join(' · ')||'Check number and format'}`)}
           {!desktopActive && (!numConfirm
             ? action('Review and save',()=>setNumConfirm(true),false,busy||!n||!validInit||!previewSeq.length)
-            : <>{description(`Confirm revision ${n!.revision+1}: next ${previewSeq[0]} for FY ${n!.label}?`)}
+            : <>{description(`Confirm next ${previewSeq[0]} for FY ${n!.label}?`)}
                 <View style={s.row}>
                   {action('Cancel',()=>setNumConfirm(false),true,busy)}
                   {action('Confirm and save',()=>void update(async()=>{
+                    if(numInitKey!==`${n!.year}:${n!.revision}`)throw Error('Numbering changed. Reopen Invoice Settings and review the current sequence.');
                     const saved=await pilot.saveNumbering(JSON.stringify({
-                      year:n!.year,revision:n!.revision,initial:numInitial.trim(),
+                      year:n!.year,revision:Number(numInitKey.split(':')[1]),initial:numInitial.trim(),
                       padding:Number(numPadding)||3,pad:numPad,use_prefix:numUsePrefix,
                       prefix:numPrefix.trim(),use_year:numUseYear,separator:numSep,
                       reason:numReason.trim(),confirmed:true,
@@ -664,12 +713,11 @@ function Workspace() {
                 </View></>)}
         </>)}
         {section(<>
-          {sectionTitle('PDF filenames')}
-          {description(status?.readableCustomerNames!==false?'Customer name included (Customer-Number-Date.pdf)':'Privacy mode enabled (Invoice-Number-Date.pdf)')}
+          {sectionTitle('Include customer name in PDF filenames')}
           {status?.allowStandaloneProfile&&(!status?.paired||status?.authorityHolder==='phone')?<View style={s.row}>
-            {action('Customer first',()=>void update(()=>pilot.setReadableCustomerNames(true)),status?.readableCustomerNames===false,busy)}
-            {action('Hide customer name',()=>void update(()=>pilot.setReadableCustomerNames(false)),status?.readableCustomerNames!==false,busy)}
-          </View>:description('Synchronized from Desktop Invoice Settings.')}
+            {action('On',()=>void update(()=>pilot.setReadableCustomerNames(true)),status?.readableCustomerNames===false,busy)}
+            {action('Off',()=>void update(()=>pilot.setReadableCustomerNames(false)),status?.readableCustomerNames!==false,busy)}
+          </View>:description(status?.readableCustomerNames!==false?'On':'Off')}
         </>)}</>;
       break;
     }
@@ -679,7 +727,7 @@ function Workspace() {
           <Icon name="phone" size={48} color={theme.primary}/><Icon name="sync" size={32} color={theme.primary}/><Icon name="desktop" size={48} color={theme.primary}/></View>
         <Text style={s.value}>{status?.connected?'Connected':status?.paired?'Disconnected':'Pair desktop'}</Text>{description(syncLabel)}
         {status?.lastSync&&description('Last synchronization '+status.lastSync)}
-        {status?.paired&&description(`Active billing device: ${status.authorityLabel??'Windows'} · Revision ${status.authorityRevision??1}`)}
+        {status?.paired&&description(`Active billing device: ${status.authorityLabel??'Windows'}`)}
         {status?.paired&&description(status.ready?'Phone offline billing active':'Windows primary billing · Drafts available on phone')}
         {!!status?.reason&&description(status.reason)}
         {!!status?.conflictCount&&<Text style={s.warning}>Financial conflict detected ({status.conflictCount}). Open Diagnostics and review before issuing.</Text>}
@@ -713,17 +761,17 @@ function Workspace() {
       </>)}</>;
       break;
     case 'Software Updates': {
-      const appVersion = status?.appVersion || pilot?.appVersion || '0.6.0-dev';
+      const appVersion = status?.appVersion || pilot?.appVersion || '0.6.2-dev';
       content=<>{title('Software Updates')}{section(<>
         {description('Current version')}<Text style={s.value}>{appVersion}</Text>
-        {description('Last update check: '+(pilotUpdate?.checked||'Not checked'))}
+        {description('Last successful check: '+(pilotUpdate?.checked||'Not checked'))}
         {configured===undefined?description('Checking local update configuration…'):!configured?description(`${editionId==='public'?'Public':'Private'} update service is not configured. Local signed updates remain available.`):field(`${editionId==='public'?'Public':'Private'} release access`,releaseAccess,setReleaseAccess,{secure:true})}
-        {action('Check for Updates',()=>configured?void checkUpdate(false):setNotice('The private update service is not configured.'),false,updateBusy||configured===undefined)}
-        {pilotUpdate&&<>{description(pilotUpdate.state)}{description(pilotUpdate.latest)}{description(pilotUpdate.notes)}
+        {action('Check for Updates',()=>configured?void checkUpdate(false):setNotice('The update service is not configured.'),false,updateBusy||configured===undefined)}
+        {pilotUpdate&&<>{description(({current:'Up to date',available:'Update available',ready:'Ready to install',error:'Unable to check'} as Record<string,string>)[pilotUpdate.state]??pilotUpdate.state)}{description(pilotUpdate.latest)}{description(pilotUpdate.notes)}
           {pilotUpdate.bytes>0&&description(Math.round(pilotUpdate.bytes/1024)+' KB')}
           {updateBusy&&description('Downloaded '+Math.round(updateBytes/1024)+' KB')}
-          {configured&&action('Download verified update',()=>void checkUpdate(true),true,updateBusy||pilotUpdate.state!=='available')}
-          {configured&&action('Install verified update',()=>void update(()=>pilot.updateInstall()),true,updateBusy||pilotUpdate.state!=='ready')}</>}
+          {configured&&action('Download update',()=>void checkUpdate(true),true,updateBusy||pilotUpdate.state!=='available')}
+          {configured&&action('Install update',()=>void update(()=>pilot.updateInstall()),true,updateBusy||pilotUpdate.state!=='ready')}</>}
       </>)}</>;
       break;
     }
@@ -734,9 +782,9 @@ function Workspace() {
       </>)}</>;
       break;
     case 'About': {
-      const appVersion = status?.appVersion || pilot?.appVersion || '0.6.0-dev';
+      const appVersion = status?.appVersion || pilot?.appVersion || '0.6.2-dev';
       content=<>{title('About')}{section(<><Image accessible={false} source={{uri:'pilot_mark'}} style={[s.brandMark, editionId === 'public' && {tintColor: undefined}]} resizeMode="contain"/>
-        <Text style={s.strong}>{brand}</Text>{description(`GST Billing Studio · ${editionLabel}`)}{description(`${appVersion} · Local-first · GST Invoice v1.2`)}{description('Every bill. Every detail.')}{description('Complex engineering. Simple billing.')}</>)}</>;
+        <Text style={s.strong}>{brand}</Text>{description(`GST Billing Studio · ${editionLabel}`)}{description(`${appVersion} · Local-first · GST Invoice v1.2`)}{description('Every bill. Every detail.')}{description('Complex engineering. Simple billing.')}{description('Soft Precision · Development edition')}</>)}</>;
       break;
     }
   }
@@ -779,6 +827,8 @@ function Workspace() {
   const bottomGap=compactNavigation?2:8;
   const bodyStyle=[s.screen,{paddingBottom:keyboardOpen?24:navHeight+insets.bottom+bottomGap+12}];
   const nested=!tabs.includes(screen as Tab);
+  const canRefresh=!keyboardOpen&&['Home','Invoices','Products','Customers','Settings','Desktop Link'].includes(screen);
+  const refreshControl=canRefresh?<RefreshControl refreshing={refreshing} onRefresh={()=>void refreshAll()} colors={[theme.primary]} progressBackgroundColor={theme.surface}/>:undefined;
   if(!status)return <SafeAreaView style={s.safe}><StatusBar barStyle={dark?'light-content':'dark-content'}/>
     <View style={s.startup}><Image accessible={false} source={{uri:'pilot_mark'}} resizeMode="contain" style={[s.startupMark, editionId === 'public' && {tintColor: undefined}]}/>
       <Text style={[s.brandTitle,{textAlign:'center'}]}>{brand}</Text>
@@ -790,11 +840,11 @@ function Workspace() {
     {nested&&<Pressable accessibilityRole="button" accessibilityLabel="Back" onPress={goBack} style={{height:48,width:64,paddingLeft:16,justifyContent:'center'}}><Icon name="back" color={theme.primary}/></Pressable>}
     <KeyboardAvoidingView style={{flex:1}} behavior={Platform.OS==='ios'?'padding':undefined}>
       {paged?<FlatList key={screen} data={page.rows} keyExtractor={row=>row.id} renderItem={({item:row,index})=>renderLibraryRow(row,index)}
-        contentContainerStyle={bodyStyle} keyboardShouldPersistTaps="handled" ListHeaderComponent={<View style={{gap:16}}>{content}</View>}
+        contentContainerStyle={bodyStyle} refreshControl={refreshControl} keyboardShouldPersistTaps="handled" ListHeaderComponent={<View style={{gap:16}}>{content}</View>}
         ListEmptyComponent={description(pageLoading?'Loading…':pageError?'Could not load records. Reopen this screen to retry.':'No matching records.')}
         ListFooterComponent={<View style={{gap:16}}>{pager}{!!notice&&<Text style={s.warning} accessibilityLiveRegion="polite">{notice}</Text>}</View>}
         initialNumToRender={8} windowSize={5}/>
-      :<ScrollView contentContainerStyle={bodyStyle} keyboardShouldPersistTaps="handled">{content}{!!notice&&<Text style={s.warning} accessibilityLiveRegion="polite">{notice}</Text>}</ScrollView>}
+      :<ScrollView contentContainerStyle={bodyStyle} refreshControl={refreshControl} keyboardShouldPersistTaps="handled">{content}{!!notice&&<Text style={s.warning} accessibilityLiveRegion="polite">{notice}</Text>}</ScrollView>}
     </KeyboardAvoidingView>
     {insets.bottom>0&&<View pointerEvents="none" style={{position:'absolute',left:0,right:0,bottom:0,height:insets.bottom,backgroundColor:theme.canvas}}/>}
     {!keyboardOpen&&<View style={[s.navigation,compactNavigation&&{padding:3},{bottom:insets.bottom+bottomGap}]} accessibilityRole="tablist" onLayout={e=>setNavHeight(e.nativeEvent.layout.height)}>

@@ -12,6 +12,7 @@ from .domain import customer_type, require
 from .branding import is_private
 from .documents import day_label
 from .invoice_book import gst_breakdown, invoice_rows, month_records, summary
+from .operating import ENVIRONMENT, PRODUCTION
 
 
 def report_window(store, data):
@@ -115,19 +116,20 @@ def workbook(store, data):
         rows = month_records(store, data, export=True)
     issued = [row for row in rows if row['status'] == 'issued']
     low, high, title = report_window(store, data)
-    business = store.profile()['name'] or 'COUNTER-037'
+    business = (store.invoice(selected['id'])['profile']['name'] if selected else store.profile()['name']) or 'COUNTER-037'
     logo = report_brand()
     totals = summary(issued)
     stream = BytesIO()
     with xlsxwriter.Workbook(stream, {'in_memory': True, 'strings_to_formulas': False, 'strings_to_urls': False}) as book:
-        header = book.add_format({'bold': True, 'bg_color': '#202630', 'font_color': '#FFFFFF'})
+        header = book.add_format({'bold': True, 'bg_color': '#202630', 'font_color': '#FFFFFF',
+                                  'align': 'center', 'valign': 'vcenter'})
         banner = book.add_format({'font_size': 16, 'bold': True, 'bg_color': '#EEEEEE', 'valign': 'vcenter'})
         subtitle = book.add_format({'bg_color': '#EEEEEE', 'font_color': '#333333', 'valign': 'vcenter'})
         formats = {}
         for shade in (False, True):
-            base = {'bg_color': '#F3F3F3' if shade else '#FFFFFF', 'valign': 'vcenter'}
+            base = {'bg_color': '#F3F3F3' if shade else '#FFFFFF', 'valign': 'vcenter', 'align': 'left', 'indent': 1}
             formats[shade] = {key: book.add_format({**base, **options}) for key, options in {
-                'money': {'num_format': '"₹" #,##0.00', 'align': 'right'}, 'quantity': {'num_format': '#,##0.###'},
+                'money': {'num_format': '"₹" #,##0.00'}, 'quantity': {'num_format': '#,##0.###'},
                 'price': {'num_format': '"₹" #,##0.00##'}, 'day': {'num_format': 'dd mmm yyyy'},
                 'plain': {}, 'wrap': {'text_wrap': True},
             }.items()}
@@ -138,7 +140,7 @@ def workbook(store, data):
         def sheet(name, columns, values):
             tab = book.add_worksheet(name)
             tab.hide_gridlines(2)
-            for row, value in enumerate((business, 'GST Invoice Register', title)):
+            for row, value in enumerate((business, ('GST Invoice Register' if store.setting(ENVIRONMENT)==PRODUCTION else 'GST Invoice Register · Development records'), title)):
                 tab.set_row(row, 22)
                 tab.write_blank(row, 0, None, subtitle)
                 tab.merge_range(row, 1, row, len(columns) - 1, value, banner if row == 0 else subtitle)
@@ -146,7 +148,9 @@ def workbook(store, data):
             tab.insert_image(0, 0, mark_file, {'image_data': BytesIO(logo), 'x_offset': 10, 'y_offset': 8, 'object_position': 1,
                                                  'description': mark_desc})
             tab.write_row(4, 0, ['Issued invoices', 'Gross sales', 'Taxable value', 'Included GST'], header)
-            tab.write_number(5, 0, totals['count'])
+            tab.set_row(4, 22)
+            tab.set_row(5, 22)
+            tab.write_number(5, 0, totals['count'], formats[False]['plain'])
             for col, value in enumerate(amounts(totals, 'gross', 'taxable', 'tax'), 1):
                 tab.write_number(5, col, float(value), formats[False]['money'])
             tab.set_row(7, 22)
@@ -156,6 +160,7 @@ def workbook(store, data):
                 tab.set_column(col, col, 34 if label in ('Party', 'Product') else max(17, len(label) + 3))
             size = 7
             for size, row in enumerate(values, 8):
+                tab.set_row(size, 21)
                 style = formats[size % 2 == 1]
                 for col, value in enumerate(row):
                     label = columns[col]

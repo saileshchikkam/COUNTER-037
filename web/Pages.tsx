@@ -1,6 +1,6 @@
 import { DesktopLinkSettings } from './DesktopLink';
-import { useContext, useEffect, useState } from 'react';
-import { api, FinancialRevision, downloadFile, errorMessage, isDesktop, isProduction, money, openPrintable } from './billing';
+import { useContext, useEffect, useRef, useState } from 'react';
+import { api, FinancialRevision, downloadFile, errorMessage, isDesktop, isProduction, money, notify, openPrintable } from './billing';
 import type { Invoice, Profile, Theme } from './billing';
 import type { Appearance } from './appearance';
 import { Button, Dialog, Field, Icon, Select } from './material';
@@ -289,6 +289,7 @@ export function VaultPage({ restore, navigate }: { restore: (name: string) => Pr
       <Button kind="filled" disabled={operation.busy} onClick={() => execute(async () => {
         const result = await api<{ name: string }>('vault-backup');
         setStatus('Verified backup saved · ' + result.name);
+        notify('Backup created · ' + result.name);
       })}>Create backup</Button>
     </header>
     {status && <p role="status" className="sp-notice">{status}</p>}
@@ -353,12 +354,6 @@ export function VaultPage({ restore, navigate }: { restore: (name: string) => Pr
       <div className="sp-card">
         <h3>Find archived invoices</h3>
         <Field label="Invoice number, customer or date" type="search" value={query} max={120} onValue={setQuery} />
-        <div className="preference-row sp-compact-row">
-          <span>Include customer names in readable PDF filenames</span>
-          <md-switch aria-label="Include customer names in filenames" selected={data.customer_names || undefined} onClick={() => execute(async () => {
-            await api('vault-customer-names', { include: !data.customer_names });
-          })} />
-        </div>
         {query.trim() && (search.error ? <p role="alert" className="field-error">{search.error}</p> : search.data ? <>
           {search.data.length === 0 && <p className="quiet-text">No matching invoices.</p>}
           {search.data.map(row => <div className="preference-row" key={row.id}>
@@ -425,7 +420,7 @@ export function VaultPage({ restore, navigate }: { restore: (name: string) => Pr
 const settingsGroups = [
   ['Business', [['profile', 'Business Profile', 'building'], ['invoice', 'Invoice Settings', 'hash'], ['vault', 'Data Vault', 'save']]],
   ['Preferences', [['appearance', 'Appearance', 'sun'], ['shortcuts', 'Keyboard Shortcuts', 'keyboard']]],
-  ['Support', [['about', 'About COUNTER-037', 'info']]],
+  ['Support', [['about', 'About', 'info']]],
 ] as const;
 
 type SoftwareUpdateState = {
@@ -435,6 +430,7 @@ type SoftwareUpdateState = {
 };
 function SoftwareUpdatesPanel({ edition }: { edition?: import('./billing').EditionInfo }) {
   const [updates, setUpdates] = useState<SoftwareUpdateState>();
+  const previousUpdate = useRef('');
   const [access, setAccess] = useState('');
   const [report, setReport] = useState<object>();
   const [message, setMessage] = useState('');
@@ -448,6 +444,14 @@ function SoftwareUpdatesPanel({ edition }: { edition?: import('./billing').Editi
     const interval = busy ? window.setInterval(refresh, 750) : undefined;
     return () => { active = false; window.clearInterval(interval); };
   }, [busy]);
+  useEffect(() => {
+    const key = updates?.state + ':' + (updates?.latest ?? '');
+    if (key === previousUpdate.current) return;
+    previousUpdate.current = key;
+    if (updates?.state === 'available' && updates.latest) notify('Update available · ' + updates.latest, false, true);
+    if (updates?.state === 'ready' && updates.latest) notify('Update downloaded · ' + updates.latest, false, true);
+    if (updates?.state === 'error') notify(updates.message || 'Update verification failed', true);
+  }, [updates]);
   const check = (action: 'check' | 'download') => void operation.run(async () =>
     setUpdates(await api<SoftwareUpdateState>('private-update-' + action, { access })));
   const saveReport = () => {
@@ -468,11 +472,11 @@ function SoftwareUpdatesPanel({ edition }: { edition?: import('./billing').Editi
       <div className="sp-card-header">
         <h3>Application updates</h3>
         <span className={'sp-badge ' + (updates?.configured ? 'sp-badge-connected' : 'sp-badge-waiting')}>
-          {updates?.configured ? updates.state : 'Not configured'}
+          {updates?.configured ? ({ idle: 'Ready to check', checking: 'Checking', current: 'Up to date', available: 'Update available', downloading: 'Downloading', ready: 'Ready to install', error: 'Unable to check' }[updates.state] ?? updates.state) : 'Service unavailable'}
         </span>
       </div>
       <dl className="sp-kv-grid">
-        <div><dt>Installed version</dt><dd className="sp-mono">{updates?.version ?? edition?.version ?? '0.6.0-dev'}</dd></div>
+        <div><dt>Installed version</dt><dd className="sp-mono">{updates?.version ?? edition?.version ?? '0.6.2-dev'}</dd></div>
         <div><dt>Update channel</dt><dd>{isPrivate ? 'Private pilot (signed)' : 'Public channel (signed)'}</dd></div>
         <div><dt>Availability</dt><dd>{updates?.latest ? `Version ${updates.latest} (${Math.ceil((updates.bytes ?? 0) / 1048576)} MB)` : updates?.configured ? (updates.state === 'current' ? 'Up to date' : 'Check to verify') : 'Service not configured'}</dd></div>
         <div><dt>Last successful check</dt><dd>{updates?.checked ? new Date(updates.checked).toLocaleString() : 'Not checked'}</dd></div>
@@ -485,11 +489,11 @@ function SoftwareUpdatesPanel({ edition }: { edition?: import('./billing').Editi
       </div>}
       {updates?.notes && <p className="quiet-text">{updates.notes}</p>}
       {updates?.state === 'available' && <div className="sp-action-row">
-        <Button kind="filled" disabled={!access || operation.busy} onClick={() => check('download')}>Download &amp; update</Button>
+        <Button kind="filled" disabled={!access || operation.busy} onClick={() => check('download')}>Download update</Button>
       </div>}
       {updates?.state === 'downloading' && <progress aria-label="Downloading update" value={updates.progress ?? 0} max={updates.bytes || 1} />}
       {updates?.state === 'ready' && <div className="sp-action-row">
-        {!updates.signedPublisher && <p className="quiet-text">Signed release package. Windows may ask you to review the publisher.</p>}
+        {!updates.signedPublisher && <p className="quiet-text">The development installer has a verified release manifest. Windows may ask you to review its publisher.</p>}
         <Button kind="filled" onClick={() => { window.location.href = '/desktop-command/update'; }}>Install update</Button>
       </div>}
       {updates?.message && <p role="status" className="sp-notice">{updates.message}</p>}
@@ -528,16 +532,23 @@ export function SettingsPage({ section, restore, profile, editProfile, activateP
   appearance: Appearance; changeAppearance: (value: Appearance) => void;
 }) {
   const [values, setValues] = useState(preferences);
+  const previousPreferences=useRef(preferences);
+  useEffect(()=>{
+    const prior=previousPreferences.current;
+    setValues(current=>JSON.stringify(current)===JSON.stringify(prior)?preferences:current);
+    previousPreferences.current=preferences;
+  },[preferences]);
   const [feedback, setFeedback] = useState('');
   const operation = useAction();
   const groups = mobileLink ? [
     ['Business', [['profile', 'Business Profile', 'building'], ['link', 'Desktop Link', 'link'],
       ['invoice', 'Invoice Settings', 'hash'], ['vault', 'Data Vault', 'save']]],
     settingsGroups[1],
-    ['Support', [['updates', 'Software Updates', 'download'], ['about', 'About COUNTER-037', 'info']]],
+    ['Support', [['updates', 'Software Updates', 'download'], ['about', 'About', 'info']]],
   ] as const : settingsGroups;
   const normalized = section === 'numbering' || section === 'printing' ? 'invoice' : section;
   const selected = groups.some(([, items]) => items.some(([id]) => id === normalized)) ? normalized : 'profile';
+  const filenames = useResource<VaultData>('vault', '{}', selected === 'invoice');
   const invoicePrefsBlock = <div className="sp-card">
     <h3>Invoice &amp; printing preferences</h3>
     <div className="preference-row printing-row"><span>Default place of supply</span>
@@ -548,6 +559,13 @@ export function SettingsPage({ section, restore, profile, editProfile, activateP
       <Select label="PDF after finalization" value={values.auto_pdf ? 'auto' : 'manual'}
         options={[['auto', 'Download printable PDF'], ['manual', 'Archive and download on demand']]}
         onValue={value => setValues({ ...values, auto_pdf: value === 'auto' })} />
+    </div>}
+    {filenames.data && <div className="preference-row">
+      <span>Include customer name in PDF filenames</span>
+      <md-switch aria-label="Include customer name in PDF filenames" disabled={operation.busy || undefined}
+        selected={filenames.data.customer_names || undefined} onClick={() => void operation.run(async()=>{
+          await api('vault-customer-names', {include:!filenames.data?.customer_names}); filenames.refresh();
+        })} />
     </div>}
     <div className="preference-row"><span>Invoice template</span><span className="quiet-text">GST Invoice v1.2 · A4</span></div>
     <div className="preference-row"><span>Copy designation</span><span className="quiet-text">Original for recipient</span></div>
@@ -576,6 +594,7 @@ export function SettingsPage({ section, restore, profile, editProfile, activateP
         <Button kind="outlined" onClick={editProfile}>Edit business</Button></header>
       <div className="sp-card">
         <h3>{profile.name || 'Business profile required'}</h3>
+        {!isProduction() && <p className="quiet-text">Development profile. Production billing requires verified business details and approval.</p>}
         <dl className="profile-summary">
           {([['GSTIN', profile.gstin], ['Address', profile.address], ['Phone', profile.phone], ['Bank details', profile.bank], ['Terms', profile.terms]] as const)
             .filter(([, value]) => value).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
@@ -624,7 +643,7 @@ export function SettingsPage({ section, restore, profile, editProfile, activateP
       </div>
     </section>}
     {selected === 'about' && <section className="sp-page">
-      <header className="sp-page-header"><h2>About COUNTER-037</h2></header>
+      <header className="sp-page-header"><h2>About {edition?.name ?? 'COUNTER-037'}</h2></header>
       <div className="sp-card sp-about-card">
         <div className="sp-about-head">
           <span className="product-mark sp-about-mark" aria-hidden="true" />
@@ -636,10 +655,11 @@ export function SettingsPage({ section, restore, profile, editProfile, activateP
         <p className="sp-about-tagline">Every bill. Every detail.</p>
         <p className="quiet-text">Complex engineering. Simple billing.</p>
         <dl className="sp-kv-grid">
-          <div><dt>Version</dt><dd className="sp-mono">{edition?.version ?? '0.6.0-dev'}</dd></div>
+          <div><dt>Version</dt><dd className="sp-mono">{edition?.version ?? '0.6.2-dev'}</dd></div>
           <div><dt>Design system</dt><dd>Soft Precision</dd></div>
           <div><dt>Invoice template</dt><dd>GST Invoice v1.2 (A4)</dd></div>
-          <div><dt>Architecture</dt><dd>Local-first ({isProduction() ? 'Production' : 'Test environment'})</dd></div>
+          <div><dt>Architecture</dt><dd>Local-first</dd></div>
+          {!isProduction() && <div><dt>Environment</dt><dd>Development · production issuance disabled</dd></div>}
         </dl>
         <div className="sp-action-row">
           <Button kind="outlined" onClick={() => navigate('/settings#vault')}>View storage and backups</Button>
@@ -663,6 +683,7 @@ function LinkedInvoiceNumbering() {
   const [separator, setSeparator] = useState('-');
   const [reason, setReason] = useState('');
   const [initialized, setInitialized] = useState(false);
+  const [baseNumbering, setBaseNumbering] = useState<{year:number;revision:number}>();
   const [confirmation, setConfirmation] = useState<{ next: string[]; year: string; revision: number; locked: boolean; values: object }>();
   const action = useAction();
 
@@ -682,6 +703,7 @@ function LinkedInvoiceNumbering() {
           setPrefix(n.config.prefix);
           setUseYear(n.config.use_year);
           setSeparator(n.config.separator);
+          setBaseNumbering({year:n.year, revision:n.revision??1});
           setInitialized(true);
         }
       })
@@ -703,8 +725,8 @@ function LinkedInvoiceNumbering() {
     head + (previewStart + BigInt(idx)).toString().padStart(pad ? Number(padding) : 1, '0')
   ).filter(val => /^[A-Z0-9/-]{1,16}$/.test(val));
   const payload = {
-    year: link?.year,
-    revision: link?.revision ?? 1,
+    year: baseNumbering?.year,
+    revision: baseNumbering?.revision ?? 1,
     initial: validInitial ? initial : String(floor),
     padding: Number(padding),
     pad,
@@ -734,7 +756,7 @@ function LinkedInvoiceNumbering() {
         <div><dt>Financial year</dt><dd>{fy}</dd></div>
         <div><dt>Last issued this year</dt><dd className="sp-mono">{link?.lastIssued ?? 'None'}</dd></div>
         <div><dt>Current format</dt><dd className="sp-mono">{link?.preview?.slice(0, 3).join(', ') ?? '001, 002, 003'}</dd></div>
-        <div><dt>Authorized issuer</dt><dd>{link?.authority ?? 'Windows'} (rev {link?.authorityRevision ?? 1} · config v{link?.revision ?? 1})</dd></div>
+        <div><dt>Authorized issuer</dt><dd>{link?.authority ?? 'Windows'}</dd></div>
       </dl>
       {link?.pendingChange && <p role="status" className="sp-notice">
         A numbering change is queued and will activate after the paired Android phone validates and commits it.
@@ -793,7 +815,7 @@ function LinkedInvoiceNumbering() {
         setInitialized(false);
       })}>{link?.authorityHolder === 'phone' ? 'Confirm and queue sync' : 'Confirm and save'}</Button>
     </>}>
-      <p>Financial year {confirmation.year} · Revision {confirmation.revision}</p>
+      <p>Financial year {confirmation.year}</p>
       <p>Next numbers · <strong className="sp-mono">{confirmation.next.join(' · ')}</strong></p>
       <p className="quiet-text">Existing issued invoices remain immutable. Numbers are assigned only when invoices are finalized.</p>
       {action.error && <p role="alert" className="field-error">{action.error}</p>}

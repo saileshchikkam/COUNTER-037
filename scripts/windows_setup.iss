@@ -6,7 +6,7 @@
   #define EditionSlug "COUNTER-037"
 #endif
 #ifndef EditionVersion
-  #define EditionVersion "0.6.0-dev"
+  #define EditionVersion "0.6.2-dev"
 #endif
 #ifndef DefaultInstallDir
   #define DefaultInstallDir "{autopf}\" + EditionName
@@ -29,7 +29,7 @@ DisableDirPage=no
 DisableProgramGroupPage=yes
 UninstallDisplayIcon={app}\COUNTER-037.exe
 SetupIconFile={#SetupIcon}
-VersionInfoVersion=0.6.0.0
+VersionInfoVersion=0.6.2.0
 VersionInfoDescription=COUNTER-037 local-first GST billing studio
 OutputBaseFilename={#EditionSlug}-Setup-{#EditionVersion}-x64
 Compression=lzma2/fast
@@ -247,6 +247,10 @@ var
   Status: Integer;
 begin
   Result := '';
+  if CheckForMutexes('Local\{#EditionMutex}') then begin
+    Result := 'Close Billing Studio normally and wait for the billing worker to finish before retrying Setup.';
+    Exit;
+  end;
   if not (FileExists(ExpandConstant('{sys}\MSVCP140.dll')) and
           FileExists(ExpandConstant('{sys}\MSVCP140_1.dll')) and
           FileExists(ExpandConstant('{sys}\MSVCP140_2.dll')) and

@@ -2,7 +2,9 @@
   --ink: #171717;
   --charcoal: #494949;
   --line: #dadada;
-  --canvas: #f5f5f5;
+  --canvas: #eaeaea;
+  --primary-action: #171717;
+  --on-primary-action: #fff;
   --paper: #fff;
   --selected: #ebebeb;
   --field-corner: 6px;
@@ -29,6 +31,8 @@
 }
 :root[data-theme='dark'] {
   --selected: #303030;
+  --primary-action: #fff;
+  --on-primary-action: #171717;
   --md-sys-color-surface: #101010;
   --md-sys-color-surface-container-lowest: #1c1c1c;
   --md-sys-color-surface-container-low: #232323;
@@ -66,7 +70,7 @@ md-dialog.dialog-profile {
 .header-end { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; margin-inline-start: auto; }
 .header-end .main-nav { flex: 0 1 auto; order: initial; width: auto; justify-content: flex-end; }
 .header-end .main-nav > md-text-button { --md-text-button-leading-space: 8px; --md-text-button-trailing-space: 8px; }
-.active-nav { display: inline-flex; align-items: center; min-height: 36px; padding-inline: 12px; background: var(--selected); border-radius: 999px; color: var(--chrome-foreground); }
+.active-nav { display: inline-flex; align-items: center; min-height: 36px; padding-inline: 12px; background: var(--primary-action); border-radius: 999px; color: var(--on-primary-action); }
 .editor-pane, .document-pane, .report-overview, .book-metrics, .book-breakdown, .book-filters {
   border: 1px solid var(--md-sys-color-outline-variant); border-radius: var(--panel-corner);
 }
@@ -214,3 +218,31 @@ kbd { font: inherit; border: 1px solid var(--md-sys-color-outline-variant); bord
 .linked-danger { border-top:1px solid var(--md-sys-color-outline-variant); padding-top:12px; }
 .linked-date-review { display:grid; gap:8px; padding:12px; border:1px solid var(--md-sys-color-outline); border-radius:8px; }
 .linked-date-review md-outlined-button { justify-self:start; }
+
+/* Phase 05G: shared canvas, current navigation and primary billing action. */
+:root:not([data-theme='dark']) { --md-sys-color-surface: var(--canvas); --md-sys-color-background: var(--canvas); }
+.app-header { border-bottom: 1px solid var(--md-sys-color-outline-variant); }
+.new-invoice-action {
+  --md-filled-button-container-color: var(--primary-action);
+  --md-filled-button-label-text-color: var(--on-primary-action);
+  --md-filled-button-with-icon-icon-color: var(--on-primary-action);
+  --md-filled-button-hover-state-layer-color: var(--on-primary-action);
+  --md-filled-button-pressed-state-layer-color: var(--on-primary-action);
+  --md-filled-button-focus-state-layer-color: var(--on-primary-action);
+}
+.global-refresh { display: inline-flex; }
+.global-refresh.refreshing svg { animation: refresh-turn 1.2s linear infinite; }
+@keyframes refresh-turn { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .global-refresh.refreshing svg { animation: none; } }
+:root[data-reduce='true'] .global-refresh.refreshing svg { animation: none; }
+
+.notice-stack { position: fixed; inset-inline-end: var(--outer-x); bottom: calc(var(--counter-billing-bar-height, 0px) + 12px); z-index: 15;
+  display: grid; justify-items: end; gap: 8px; max-width: min(480px, calc(100vw - 32px)); pointer-events: none; }
+.notice-stack .notice { position: static; max-width: 100%; pointer-events: auto; }
+.notice-body { min-width: 0; display: grid; gap: 6px; overflow-wrap: anywhere; }
+.notice-actions { display: flex; gap: 14px; }
+.notice-body button { color: inherit; background: none; border: 0; padding: 4px 0; font: inherit;
+  font-weight: 600; text-decoration: underline; cursor: pointer; justify-self: start; }
+.notice-body button:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+
+.environment-label { display: block; color: var(--md-sys-color-on-surface-variant); font-size: 11px; }

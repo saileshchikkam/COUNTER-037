@@ -321,11 +321,42 @@ class PilotModule(private val context: ReactApplicationContext) : ReactContextBa
             return
         }
         updatesWorker.execute {
-            try { promise.resolve(updates.check(access, download).toString()) }
+            try {
+                val result = updates.check(access, download)
+                if (result.optString("state") == "available") runCatching { notifyUpdate(result.getString("latest")) }
+                promise.resolve(result.toString())
+            }
             catch (failure: IllegalStateException) { promise.reject("COUNTER_UPDATE", failure.message ?: "Update verification failed.") }
             catch (_: Exception) { promise.reject("COUNTER_UPDATE", "Could not verify the update. Check your connection and retry.") }
             finally { updateBusy.set(false) }
         }
+    }
+
+    private fun notifyUpdate(version: String) {
+        val manager=context.getSystemService(android.app.NotificationManager::class.java)
+        if (!manager.areNotificationsEnabled() ||
+            context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        val prefs=context.getSharedPreferences("update-notices", Context.MODE_PRIVATE)
+        if (prefs.getString("last-version", "") == version) return
+        val channel=BuildConfig.NOTIFY_CHANNEL_ID + ".updates"
+        manager.createNotificationChannel(android.app.NotificationChannel(channel, "Software updates", android.app.NotificationManager.IMPORTANCE_DEFAULT))
+        val intent=Intent(context, MainActivity::class.java).putExtra("counter-open-updates", true)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val open=android.app.PendingIntent.getActivity(context, 5037, intent,
+            android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
+        val notification=android.app.Notification.Builder(context, channel)
+            .setSmallIcon(android.R.drawable.stat_sys_download).setContentTitle("Update available")
+            .setContentText(BuildConfig.BRAND_NAME + " " + version).setContentIntent(open).setAutoCancel(true).build()
+        manager.notify(5037, notification)
+        prefs.edit().putString("last-version", version).apply()
+    }
+
+    @ReactMethod
+    fun consumeUpdateIntent(promise: Promise) {
+        val intent=context.currentActivity?.intent
+        val open=intent?.getBooleanExtra("counter-open-updates",false) == true
+        if(open)intent?.removeExtra("counter-open-updates")
+        promise.resolve(open)
     }
 
     @ReactMethod
@@ -335,7 +366,7 @@ class PilotModule(private val context: ReactApplicationContext) : ReactContextBa
     fun updateInstall(promise: Promise) = run(promise) {
         check(!updateBusy.get()) { "Wait for the update download to finish." }
         val activity = context.currentActivity ?: error("Open " + BuildConfig.BRAND_NAME + " to install.")
-        link.sync(updateRecovery = true)
+        if(ledger.enrollment()?.ready == true) link.sync(updateRecovery = true)
         ledger.requireUpdateRecovery()
         updates.install(activity)
     }

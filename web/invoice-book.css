@@ -54,7 +54,7 @@
 .book-breakdown tfoot { background: var(--md-sys-color-surface-container-low); font-weight: 650; }
 .book-records { width: 100%; background: var(--md-sys-color-surface-container-lowest); }
 .book-records td { overflow-wrap: anywhere; }
-.book-records td:nth-child(5) { white-space: nowrap; }
+.book-records td:nth-child(5), .book-records td:nth-child(6) { white-space: nowrap; }
 .book-records tbody > tr:not(.book-day) { cursor: pointer; }
 .book-row-actions, .book-day-summary { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .book-row-actions md-text-button { white-space: nowrap; }

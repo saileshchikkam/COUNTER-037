@@ -1,0 +1,230 @@
+{
+  "phase": "05G",
+  "version": "0.6.2-dev",
+  "status": "PARTIAL",
+  "scope": "Development product family; 30 requirements plus 6 separate release gates",
+  "counts": {
+    "PASS": 17,
+    "PARTIAL": 13,
+    "BLOCKED": 4,
+    "NOT RUN": 2
+  },
+  "checks": [
+    {
+      "id": "01",
+      "requirement": "Application scope",
+      "status": "PASS",
+      "evidence": "Shared Windows and Android implementation for both editions; separate package and storage identities."
+    },
+    {
+      "id": "02",
+      "requirement": "Recovery and reconciliation",
+      "status": "PASS",
+      "evidence": "Verified linked recovery inventory, live financial table equality, original PDF hashes and protected identities before upgrading; separate local evidence."
+    },
+    {
+      "id": "03",
+      "requirement": "Developer-facing terminology",
+      "status": "PASS",
+      "evidence": "Primary billing and settings labels simplified; diagnostics retain meaningful operational information."
+    },
+    {
+      "id": "04",
+      "requirement": "Environment and documents",
+      "status": "PASS",
+      "evidence": "Development indicators and synthetic markings retained. Finalized originals remain immutable; production approval still required."
+    },
+    {
+      "id": "05",
+      "requirement": "Business profile and fixtures",
+      "status": "PARTIAL",
+      "evidence": "Immutable profile snapshots and fixture identification verified. Actual statutory profile requires owner review before production."
+    },
+    {
+      "id": "06",
+      "requirement": "Finalize and new invoice",
+      "status": "PASS",
+      "evidence": "Synthetic idempotent issuance and clean replacement draft verified; unrelated drafts retained. Existing physical invoice viewed."
+    },
+    {
+      "id": "07",
+      "requirement": "New invoice contrast",
+      "status": "PASS",
+      "evidence": "Centralized high-contrast primary action, including dark theme; physical Windows and Android observations."
+    },
+    {
+      "id": "08",
+      "requirement": "Windows active navigation",
+      "status": "PASS",
+      "evidence": "Active contrast and selection verified in Windows light and dark themes."
+    },
+    {
+      "id": "09",
+      "requirement": "Windows surfaces",
+      "status": "PASS",
+      "evidence": "Neutral canvas, surface hierarchy and white original invoice paper inspected."
+    },
+    {
+      "id": "10",
+      "requirement": "Windows global refresh",
+      "status": "PASS",
+      "evidence": "Single-flight refresh preserves draft state; actual linked refresh and loopback local fallback verified."
+    },
+    {
+      "id": "11",
+      "requirement": "Android pull refresh",
+      "status": "PARTIAL",
+      "evidence": "Physical public refresh and linked private refresh observed; retained catalog edits need owner review."
+    },
+    {
+      "id": "12",
+      "requirement": "Shared refresh coordination",
+      "status": "PARTIAL",
+      "evidence": "Automated draft, receipt-first refresh, retry and conflict protection verified; physical catalog conflict reconciliation pending."
+    },
+    {
+      "id": "13",
+      "requirement": "Windows notifications",
+      "status": "PARTIAL",
+      "evidence": "Actual PDF and XLSX completion, open file and file hash verified; cancellation and failure tested, full native notification matrix pending."
+    },
+    {
+      "id": "14",
+      "requirement": "Android download and share",
+      "status": "PASS",
+      "evidence": "Actual receipt download, matching original SHA-256, native PDF preview and Android share UI verified on 0.6.1."
+    },
+    {
+      "id": "15",
+      "requirement": "GST rates",
+      "status": "PASS",
+      "evidence": "Immutable invoice item rates rendered as compact deduplicated labels; single and mixed rates verified."
+    },
+    {
+      "id": "16",
+      "requirement": "Excel formatting",
+      "status": "PASS",
+      "evidence": "All ten worksheets checked with typed numeric cells, centered headers and left-aligned values; actual Microsoft Excel opened report."
+    },
+    {
+      "id": "17",
+      "requirement": "Update architecture",
+      "status": "PARTIAL",
+      "evidence": "Separate edition/platform signed channels, optional bounded foreground/background checks. Real distribution unconfigured."
+    },
+    {
+      "id": "18",
+      "requirement": "Software Updates interface",
+      "status": "PARTIAL",
+      "evidence": "Canonical installed version and actual configuration displayed; Windows physical and signed fixture workflows verified; complete remote physical workflow unavailable."
+    },
+    {
+      "id": "19",
+      "requirement": "Update notifications",
+      "status": "PARTIAL",
+      "evidence": "In-app notification and Android native opt-in notification/deep link implemented. Verified signed fixtures; real delivery unavailable."
+    },
+    {
+      "id": "20",
+      "requirement": "Windows update installation",
+      "status": "PARTIAL",
+      "evidence": "Normal UI/worker shutdown and 0.6.2 Setup exit 0 on both editions; every logged destination exists (370 public/372 private), no skip or access-denied indicator, both apps restarted. Unsigned development installers; real remote handoff pending."
+    },
+    {
+      "id": "21",
+      "requirement": "Android update installation",
+      "status": "PARTIAL",
+      "evidence": "Both 0.6.2 APKs installed in place with matching application IDs/certificates (public code 4, private code 16). Home and numbering preserved; actual remote update and standalone financial-history recovery remain gated."
+    },
+    {
+      "id": "22",
+      "requirement": "Update security",
+      "status": "PASS",
+      "evidence": "Controlled signed manifests, invalid package/checksum/signature, edition/platform/downgrade and recovery regression checks. Real hosting gate separate."
+    },
+    {
+      "id": "23",
+      "requirement": "About",
+      "status": "PARTIAL",
+      "evidence": "Product metadata, approved mark and canonical version implemented; Windows physical About verified, full Android screen review pending."
+    },
+    {
+      "id": "24",
+      "requirement": "Terminology/accessibility",
+      "status": "PARTIAL",
+      "evidence": "13 presentation assertions and 16 contrast checks; keyboard/draft safeguards. Full physical screen-reader and scaling matrix pending."
+    },
+    {
+      "id": "25",
+      "requirement": "Regression and safety",
+      "status": "PASS",
+      "evidence": "83 Windows tests, 50 linked/mobile plus 37 supplemental test executions (overlap), 505 GST and 17 filename parity; 13 presentation and 16 contrast. Additional checkpoint documents targeted 0.6.2 regressions. Scenario K separately blocked."
+    },
+    {
+      "id": "26",
+      "requirement": "Physical acceptance",
+      "status": "PARTIAL",
+      "evidence": "Actual four-application 0.6.1 physical evidence retained; all four upgraded to 0.6.2, both Windows windows visible/responding and both phone Home screens checked. Catalog conflict review and controlled network/accessibility/printer checks pending."
+    },
+    {
+      "id": "27",
+      "requirement": "Coordinated packages",
+      "status": "PASS",
+      "evidence": "Four original 0.6.1 packages retained; four 0.6.2 packages checksum verified and installed successfully. Matching Android signers, both Windows executable versions, both Android package versions and actual Home screens verified. Full 0.6.2 installed payload hash comparison not performed; 0.6.1 comparison retained."
+    },
+    {
+      "id": "28",
+      "requirement": "Repository synchronization",
+      "status": "PARTIAL",
+      "evidence": "237 tracked files and 162 actual checkpoint field values reviewed; no prohibited paths or private identifiers. Matches confined to setting keys, generic terms and deliberate synthetic fixtures. Existing branch only; remote result recorded separately after push."
+    },
+    {
+      "id": "29",
+      "requirement": "Documentation",
+      "status": "PASS",
+      "evidence": "Phase 05G audit and machine-readable matrix, engineering guide and development history updated; previous Phase 05F matrix retained."
+    },
+    {
+      "id": "30",
+      "requirement": "Closure report",
+      "status": "PASS",
+      "evidence": "Consolidated acceptance and local private preservation evidence; open gates clearly recorded."
+    },
+    {
+      "id": "G1",
+      "requirement": "Full-system rollback (Scenario K)",
+      "status": "BLOCKED",
+      "evidence": "Hardware-backed irreversible retirement not established; no simultaneous disconnected issuance."
+    },
+    {
+      "id": "G2",
+      "requirement": "Remote update hosting and Windows release signing",
+      "status": "BLOCKED",
+      "evidence": "No authorized configured distribution or trusted Windows release signing."
+    },
+    {
+      "id": "G3",
+      "requirement": "Genuine production activation",
+      "status": "BLOCKED",
+      "evidence": "Owner/accountant business profile, statutory and production approval pending."
+    },
+    {
+      "id": "G4",
+      "requirement": "Controlled physical network variants",
+      "status": "NOT RUN",
+      "evidence": "Common router, router-to-hotspot change and hotspot with mobile data disabled not repeated in this session."
+    },
+    {
+      "id": "G5",
+      "requirement": "Physical printing",
+      "status": "NOT RUN",
+      "evidence": "Existing PDF verified; physical printer not exercised."
+    },
+    {
+      "id": "G6",
+      "requirement": "Standalone phone financial recovery",
+      "status": "BLOCKED",
+      "evidence": "Existing unpaired financial history requires verified recoverable checkpoint before remote upgrade."
+    }
+  ]
+}

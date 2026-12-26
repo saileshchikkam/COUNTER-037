@@ -19,7 +19,7 @@ const statuses = { issued: 'Issued', draft: 'Draft', voided: 'Voided (test)' };
 const baseFilters = { tax_type: '', customer: '', rate: '', status: 'issued', from: '', to: '', query: '' };
 type Filters = typeof baseFilters;
 type Row = { id: string; revision?: number; number?: string; date: string; party: Party; gross: string;
-  tax_type: TaxType; customer: keyof typeof classifications; status: keyof typeof statuses;
+  tax_type: TaxType; rates: number[]; customer: keyof typeof classifications; status: keyof typeof statuses;
   void_reason?: string; void_at?: string; original_number?: string };
 type Year = { years: number[]; months: { month: number; count: number; gross: string }[] };
 type Totals = { count: number; gross: string; taxable: string; tax: string };
@@ -297,10 +297,10 @@ function MonthView({ year, month, navigate, openDraft, deleteDraft }: {
       </p>}
       {data.days.length ? <div className="book-records-wrap">
         <table className="book-records" aria-label="Invoices grouped by date">
-          <thead><tr>{['Invoice number', 'Party', 'Classification / GSTIN', 'Tax type', 'Grand total', 'Status', 'Actions']
+          <thead><tr>{['Invoice number', 'Party', 'Classification / GSTIN', 'Tax type', 'GST rates', 'Grand total', 'Status', 'Actions']
             .map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
           {data.days.map(day => <tbody key={day.date}>
-            <tr className="book-day"><th colSpan={7} scope="rowgroup">
+            <tr className="book-day"><th colSpan={8} scope="rowgroup">
               <div className="book-day-summary"><strong>{formatDate(day.date)}</strong>
                 <span>{day.issued_count} issued · {money(day.gross)} issued sales</span>
                 {day.issued_count > 0 && <Button icon="download" disabled={pending}
@@ -320,6 +320,7 @@ function MonthView({ year, month, navigate, openDraft, deleteDraft }: {
               <td data-label="Party">{row.party.name || 'Customer'}</td>
               <td data-label="Classification">{classifications[row.customer]}{row.party.gstin && <small>{row.party.gstin}</small>}</td>
               <td data-label="Tax type">{taxLabels[row.tax_type]}</td>
+              <td data-label="GST rates">{[...new Set(row.rates ?? [])].sort((a,b)=>a-b).map(rate=>rate + "%").join(", ") || "—"}</td>
               <td data-label="Grand total">{money(row.gross)}</td>
               <td data-label="Status">{statuses[row.status]}{row.void_reason && <small>{row.void_reason}</small>}</td>
               <td><div className="book-row-actions">

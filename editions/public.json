@@ -4,7 +4,7 @@
   "productName": "COUNTER-037",
   "subtitle": "GST Billing Studio",
   "editionLabel": "Public edition",
-  "version": "0.6.0-dev",
+  "version": "0.6.2-dev",
   "protocolVersion": 2,
   "markStyle": "receipt",
   "allowProfileSetup": true,
@@ -27,7 +27,7 @@
   },
   "android": {
     "applicationId": "com.counter.mobile",
-    "versionCode": 2,
+    "versionCode": 4,
     "appName": "COUNTER-037",
     "databaseName": "counter-public.db",
     "downloadSubdir": "COUNTER-037",

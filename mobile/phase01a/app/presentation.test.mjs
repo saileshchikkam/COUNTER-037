@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {financialYear, monthLabel, readableDate, currency, activeDestination} from './presentation.ts';
+import {financialYear, monthLabel, readableDate, currency, activeDestination, gstRates} from './presentation.ts';
 assert.equal(financialYear(2026), '2026\u201327');
 assert.equal(monthLabel('2026-12'), 'Dec 2026');
 assert.equal(readableDate('2026-12-24'), '24 Dec 2026');
@@ -11,6 +11,9 @@ assert.equal(activeDestination('Products', 'Settings'), 'Settings');
 assert.equal(activeDestination('Products', 'Billing'), 'Billing');
 assert.equal(activeDestination('Invoice', 'Home'), 'Invoices');
 assert.equal(activeDestination('Software Updates', 'Home'), 'Settings');
+assert.equal(gstRates([{rate:18},{rate:5},{rate:18}]), '5%, 18%');
+assert.equal(gstRates([{rate:12}]), '12%');
+assert.equal(gstRates([]), '');
 const luminance = hex => {
   const components = hex.slice(1).match(/../g).map(x => parseInt(x, 16) / 255);
   const linear = components.map(x => x <= .04045 ? x / 12.92 : ((x + .055) / 1.055) ** 2.4);
@@ -27,4 +30,4 @@ for (const mode of ['light','dark']) {
     console.log(mode+' '+a+'/'+b+' '+result.toFixed(2));
   }
 }
-console.log('PASS: 10 presentation assertions and 16 contrast checks');
+console.log('PASS: 13 presentation assertions and 16 contrast checks');

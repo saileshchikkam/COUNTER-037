@@ -141,7 +141,7 @@ with open(sys.argv[1], 'wb') as output:
             }
         }
     }
-    $pythonLicense = & $Python -c 'import pathlib,sys; print(pathlib.Path(sys.base_prefix) / "LICENSE.txt")'
+    $pythonLicense = & $Python -c 'import pathlib,sys; print(pathlib.Path(sys.base_prefix).joinpath(sys.argv[1]))' 'LICENSE.txt'
     Copy-Item -LiteralPath $pythonLicense -Destination (Join-Path $notices 'CPython-LICENSE.txt')
     foreach ($name in @('react', 'react-dom', 'scheduler', '@material/web', 'lit', 'lit-html', 'lit-element', '@lit/reactive-element', 'tslib')) {
         $dependency = Join-Path (Join-Path $Project 'node_modules') $name

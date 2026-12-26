@@ -2,6 +2,10 @@ import { createContext, useCallback, useEffect, useRef, useState } from 'react';
 import type { Appearance } from './appearance';
 
 export const FinancialRevision = createContext('');
+export type Notification = { text: string; error?: boolean; downloadToken?: string; update?: boolean };
+export function notify(text: string, error = false, update = false) {
+  document.dispatchEvent(new CustomEvent<Notification>('counter:notification', { detail: { text, error, update } }));
+}
 
 export type Party = { name: string; mobile: string; gstin: string; address: string };
 export type Profile = { name: string; gstin: string; address: string; phone: string;
@@ -104,6 +108,7 @@ export async function downloadFile(action: string, data: object, fallback: strin
   link.click();
   link.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+  if (!isDesktop()) notify('Download requested · ' + chosen);
 }
 
 export async function openPrintable(record: Promise<Invoice>) {
