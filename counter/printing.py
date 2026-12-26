@@ -5,7 +5,7 @@ import sys
 from PySide6.QtPrintSupport import QPrintDialog, QPrinter, QPrinterInfo
 from PySide6.QtWidgets import QApplication, QDialog
 
-from .document import Document, print_document
+from .renderer import Document, print_document
 from .fonts import load_fonts
 from .storage import Store
 

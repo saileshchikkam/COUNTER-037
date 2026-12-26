@@ -1,6 +1,6 @@
-import { useDeferredValue, useEffect, useRef, useState } from 'react';
+import { useContext, useDeferredValue, useEffect, useRef, useState } from 'react';
 import type { FormEvent, MouseEvent, ReactNode } from 'react';
-import { api, download, downloadFile, errorMessage, isDesktop, isProduction, money, openPrintable, taxLabels } from './billing';
+import { FinancialRevision, api, download, downloadFile, errorMessage, isDesktop, isProduction, money, openPrintable, taxLabels } from './billing';
 import type { Invoice, Party, Preview as Page, TaxType } from './billing';
 import { Button, Dialog, Field, IconButton, Select } from './material';
 import type { SelectOption } from './material';
@@ -52,6 +52,7 @@ function formatDate(date: string) {
 }
 
 function useData<T>(action: string, request: string) {
+  const synchronized = useContext(FinancialRevision);
   const [result, setResult] = useState<{ request: string; data?: T; error?: string }>();
   const [revision, setRevision] = useState(0);
   useEffect(() => {
@@ -60,7 +61,7 @@ function useData<T>(action: string, request: string) {
       .then(data => { if (!controller.signal.aborted) setResult({ request, data }); })
       .catch(error => { if (!controller.signal.aborted) setResult({ request, error: errorMessage(error) }); });
     return () => controller.abort();
-  }, [action, request, revision]);
+  }, [action, request, revision, synchronized]);
   const reload = () => { setResult(undefined); setRevision(value => value + 1); };
   return { data: result?.request === request ? result.data : undefined, latest: result?.data,
     error: result?.request === request ? result.error : undefined, reload };

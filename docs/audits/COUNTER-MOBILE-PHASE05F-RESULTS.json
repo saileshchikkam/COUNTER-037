@@ -1,0 +1,351 @@
+{
+  "phase": "05F",
+  "version": "0.6.0-dev",
+  "status": "PARTIAL",
+  "baseline": "05S closure",
+  "checkCounts": {
+    "PASS": 51,
+    "PARTIAL": 46,
+    "BLOCKED": 0,
+    "FAIL": 0,
+    "NOT RUN": 3
+  },
+  "applicationChecks": [
+    {
+      "check": "Product name",
+      "statuses": {
+        "Public Windows": "PASS",
+        "Public Android": "PASS",
+        "Private Windows": "PASS",
+        "Private Android": "PASS"
+      },
+      "evidence": "Actual installed app names/headers confirmed."
+    },
+    {
+      "check": "Branding",
+      "statuses": {
+        "Public Windows": "PASS",
+        "Public Android": "PASS",
+        "Private Windows": "PASS",
+        "Private Android": "PASS"
+      },
+      "evidence": "Windows editor and Android Home verified with edition-specific marks; corrected public mobile logo rendered."
+    },
+    {
+      "check": "Application icon",
+      "statuses": {
+        "Public Windows": "PASS",
+        "Public Android": "PARTIAL",
+        "Private Windows": "PASS",
+        "Private Android": "PARTIAL"
+      },
+      "evidence": "Windows bundled icon and displayed marks verified. Android launcher packaging inspected, exhaustive launcher appearance not rechecked."
+    },
+    {
+      "check": "Startup animation",
+      "statuses": {
+        "Public Windows": "PARTIAL",
+        "Public Android": "PARTIAL",
+        "Private Windows": "PARTIAL",
+        "Private Android": "PARTIAL"
+      },
+      "evidence": "Successful physical startup; complete animation timing and reduced-motion flow not recorded."
+    },
+    {
+      "check": "Application identity",
+      "statuses": {
+        "Public Windows": "PASS",
+        "Public Android": "PASS",
+        "Private Windows": "PASS",
+        "Private Android": "PASS"
+      },
+      "evidence": "Installed executables and application IDs distinct; APK signing fingerprints distinct."
+    },
+    {
+      "check": "Version",
+      "statuses": {
+        "Public Windows": "PASS",
+        "Public Android": "PASS",
+        "Private Windows": "PASS",
+        "Private Android": "PASS"
+      },
+      "evidence": "Actual installed version 0.6.0-dev; separate Android versionCodes 2 and 14."
+    },
+    {
+      "check": "Data namespace",
+      "statuses": {
+        "Public Windows": "PASS",
+        "Public Android": "PASS",
+        "Private Windows": "PASS",
+        "Private Android": "PASS"
+      },
+      "evidence": "Separate Windows store and witness paths, Android package-private storage, no private data copied to public."
+    },
+    {
+      "check": "Startup",
+      "statuses": {
+        "Public Windows": "PASS",
+        "Public Android": "PASS",
+        "Private Windows": "PASS",
+        "Private Android": "PASS"
+      },
+      "evidence": "Actual four installations opened and displayed UI."
+    },
+    {
+      "check": "Light theme",
+      "statuses": {
+        "Public Windows": "PASS",
+        "Public Android": "PASS",
+        "Private Windows": "PASS",
+        "Private Android": "PASS"
+      },
+      "evidence": "Corresponding light editor and Home screens observed."
+    },
+    {
+      "check": "Dark theme",
+      "statuses": {
+        "Public Windows": "PASS",
+        "Public Android": "PARTIAL",
+        "Private Windows": "PARTIAL",
+        "Private Android": "PARTIAL"
+      },
+      "evidence": "Public Windows dark editor observed; Android contrast checks passed; final private and corrected public Android dark flows not exhaustively rechecked."
+    },
+    {
+      "check": "Navigation",
+      "statuses": {
+        "Public Windows": "PASS",
+        "Public Android": "PARTIAL",
+        "Private Windows": "PASS",
+        "Private Android": "PARTIAL"
+      },
+      "evidence": "Windows editor/settings navigated; Android Home and Software Updates observed, full navigation coverage pending."
+    },
+    {
+      "check": "Billing",
+      "statuses": {
+        "Public Windows": "PARTIAL",
+        "Public Android": "PARTIAL",
+        "Private Windows": "PARTIAL",
+        "Private Android": "PARTIAL"
+      },
+      "evidence": "Synthetic shared financial checks pass; live pilot sequence untouched, physical issuance not conducted."
+    },
+    {
+      "check": "PDF",
+      "statuses": {
+        "Public Windows": "PARTIAL",
+        "Public Android": "PARTIAL",
+        "Private Windows": "PARTIAL",
+        "Private Android": "PARTIAL"
+      },
+      "evidence": "Public PDF render and linked original checksum tests passed; existing private originals preserved. No new physical issuance or print."
+    },
+    {
+      "check": "Invoice Book",
+      "statuses": {
+        "Public Windows": "PARTIAL",
+        "Public Android": "PARTIAL",
+        "Private Windows": "PARTIAL",
+        "Private Android": "PARTIAL"
+      },
+      "evidence": "Synthetic list and original archive tested; private recent history visible, complete physical filtering not repeated."
+    },
+    {
+      "check": "Products",
+      "statuses": {
+        "Public Windows": "PARTIAL",
+        "Public Android": "PARTIAL",
+        "Private Windows": "PARTIAL",
+        "Private Android": "PARTIAL"
+      },
+      "evidence": "Synthetic persistence/synchronization and empty public DB verified; physical complete CRUD not repeated."
+    },
+    {
+      "check": "Customers",
+      "statuses": {
+        "Public Windows": "PARTIAL",
+        "Public Android": "PARTIAL",
+        "Private Windows": "PARTIAL",
+        "Private Android": "PARTIAL"
+      },
+      "evidence": "Synthetic persistence/synchronization and empty public DB verified; physical complete CRUD not repeated."
+    },
+    {
+      "check": "Reports",
+      "statuses": {
+        "Public Windows": "PARTIAL",
+        "Public Android": "NOT RUN",
+        "Private Windows": "PARTIAL",
+        "Private Android": "NOT RUN"
+      },
+      "evidence": "Windows synthetic report and Excel checks pass; no full physical Excel check. Android full reports are outside current platform feature scope."
+    },
+    {
+      "check": "Settings",
+      "statuses": {
+        "Public Windows": "PASS",
+        "Public Android": "PARTIAL",
+        "Private Windows": "PASS",
+        "Private Android": "PARTIAL"
+      },
+      "evidence": "Windows settings routes and physical Desktop Link; mobile settings/update observed, all controls not tested."
+    },
+    {
+      "check": "Offline",
+      "statuses": {
+        "Public Windows": "PARTIAL",
+        "Public Android": "PARTIAL",
+        "Private Windows": "PARTIAL",
+        "Private Android": "PARTIAL"
+      },
+      "evidence": "Windows offline synthetic billing passed, existing authenticated handover tests pass. No new live issuance; standalone phone history reconciliation restricted."
+    },
+    {
+      "check": "Restart persistence",
+      "statuses": {
+        "Public Windows": "PARTIAL",
+        "Public Android": "PARTIAL",
+        "Private Windows": "PASS",
+        "Private Android": "PASS"
+      },
+      "evidence": "Private in-place persistence and synchronized ledger verified. Public first-run retained without issued data; synthetic restart fixtures pass."
+    },
+    {
+      "check": "Backup and recovery",
+      "statuses": {
+        "Public Windows": "PARTIAL",
+        "Public Android": "NOT RUN",
+        "Private Windows": "PASS",
+        "Private Android": "PARTIAL"
+      },
+      "evidence": "Windows isolated backup/restore and verified pre-upgrade recovery. Android relies on linked recovery; no public Android full data backup workflow."
+    },
+    {
+      "check": "Update channel isolation",
+      "statuses": {
+        "Public Windows": "PASS",
+        "Public Android": "PASS",
+        "Private Windows": "PASS",
+        "Private Android": "PASS"
+      },
+      "evidence": "Edition-specific product/channel and package IDs, signed manifest regression, installed update screen; remote hosting unconfigured."
+    }
+  ],
+  "crossApplicationChecks": [
+    {
+      "check": "Public-to-public pairing",
+      "status": "PARTIAL",
+      "evidence": "Actual pinned TLS synthetic enrollment and exact PDF transfer passed; actual public apps kept unpaired for clean first run."
+    },
+    {
+      "check": "Private-to-private pairing",
+      "status": "PASS",
+      "evidence": "Existing physical enrollment retained and authenticated after guarded Windows and Android updates."
+    },
+    {
+      "check": "Cross-edition pairing rejection",
+      "status": "PASS",
+      "evidence": "Synthetic signed wrong-edition and omitted public edition enrollments rejected."
+    },
+    {
+      "check": "Cross-edition synchronization rejection",
+      "status": "PASS",
+      "evidence": "Synthetic signed mismatched edition and cross-opening witness rejected; physical malicious pairing not attempted."
+    },
+    {
+      "check": "Financial data isolation",
+      "status": "PASS",
+      "evidence": "Public Windows store/receipt/archive/customer/product/draft counts zero; public Android setup required; private record rows and original checksums preserved."
+    },
+    {
+      "check": "Simultaneous Windows installation",
+      "status": "PASS",
+      "evidence": "Both distinct installed executable paths verified."
+    },
+    {
+      "check": "Simultaneous Windows execution",
+      "status": "PASS",
+      "evidence": "Both UI processes and worker processes running together; actual windows observed."
+    },
+    {
+      "check": "Simultaneous Android installation",
+      "status": "PASS",
+      "evidence": "Both application IDs and final versionCodes verified on one handset."
+    },
+    {
+      "check": "Existing private pairing preservation",
+      "status": "PASS",
+      "evidence": "Unchanged enrollment row, authenticated signed connected status after upgrades."
+    },
+    {
+      "check": "Public clean initialization",
+      "status": "PASS",
+      "evidence": "Public Windows clean data marker and empty record counts; actual public Android shows first-run choices with zero sales and zero issued."
+    },
+    {
+      "check": "Public independent billing",
+      "status": "PARTIAL",
+      "evidence": "Windows standalone synthetic issuance/PDF/report/backup passes; public phone first-run options verified but physical issuance and standalone-history migration unverified."
+    },
+    {
+      "check": "Private independent billing",
+      "status": "PARTIAL",
+      "evidence": "Existing Windows-first single-authority tests and actual authority preservation verified. No physical invoice consumed; full rollback requirement remains blocked."
+    }
+  ],
+  "gates": [
+    {
+      "check": "Scenario K full software/whole-device rollback",
+      "status": "BLOCKED",
+      "evidence": "Software-only monotonic proofs cannot resist restoration of both financial ledger and checkpoint. Production remains approval-gated."
+    },
+    {
+      "check": "Independent public source builds",
+      "status": "PASS",
+      "evidence": "Fresh Python environment, fresh Windows and Android pinned dependencies, Windows PyInstaller/Inno and public Android Gradle release succeeded. Additional Windows recovery hardening has focused synthetic tests passing."
+    }
+  ],
+  "regression": {
+    "windows": {
+      "passed": 82
+    },
+    "mobile": {
+      "initialPassed": 51,
+      "targetedRetryPassed": 3
+    },
+    "phase05f": {
+      "passed": 6
+    },
+    "gstParity": 505,
+    "filenameParity": 17,
+    "presentation": 10,
+    "contrast": 16
+  },
+  "productionReady": false,
+  "phase06Ready": false,
+  "finalWindowsInstallation": {
+    "public": {
+      "verifiedFiles": 409,
+      "setupExit": 0,
+      "expectedFiles": 409
+    },
+    "financialPreserved": true,
+    "previewHttp": 200,
+    "publicClean": true,
+    "private": {
+      "verifiedFiles": 412,
+      "setupExit": 0,
+      "expectedFiles": 412
+    }
+  },
+  "sourceReview": {
+    "independentAndroidBuild": "PASS",
+    "unexpectedTrackedArtifacts": 0,
+    "independentWindowsBuild": "PASS",
+    "outgoingBase": "a0e96f6fcbbf401397c9e1596dd961d1414e6c5b",
+    "knownPrivateIndicatorMatches": 0,
+    "repositoryVisibility": "public",
+    "actualPrivateKeys": 0
+  }
+}

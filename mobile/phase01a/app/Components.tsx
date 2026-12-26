@@ -1,0 +1,102 @@
+import React, {useEffect, useRef, useState} from 'react';
+import {Animated, Image, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
+  useWindowDimensions, type ImageSourcePropType, type KeyboardTypeOptions} from 'react-native';
+import {type Theme, mobileStyles} from './precision';
+
+const artwork: Record<string, ImageSourcePropType> = {
+  home: require('./icons/home.png'),
+  billing: require('./icons/billing.png'),
+  invoices: require('./icons/invoices.png'),
+  settings: require('./icons/settings.png'),
+  search: require('./icons/search.png'),
+  close: require('./icons/close.png'),
+  plus: require('./icons/plus.png'),
+  chevron: require('./icons/chevron.png'),
+  back: require('./icons/back.png'),
+  down: require('./icons/down.png'),
+  phone: require('./icons/phone.png'),
+  desktop: require('./icons/desktop.png'),
+  sync: require('./icons/sync.png'),
+  user: require('./icons/user.png'),
+  box: require('./icons/box.png'),
+  info: require('./icons/info.png'),
+  download: require('./icons/download.png'),
+  share: require('./icons/share.png'),
+  print: require('./icons/print.png'),
+  check: require('./icons/check.png'),
+  calendar: require('./icons/calendar.png'),
+  lock: require('./icons/lock.png'),
+};
+export function Icon({name, color, size=24}: {name: string; color: string; size?: number}) {
+  return <Image accessible={false} source={artwork[name] ?? artwork.info} resizeMode="contain"
+    style={{width:size,height:size,tintColor:color}} />;
+}
+export function OutlinedField({label,value,onChange,theme,numeric,multiline,secure,keyboardType,search,reduce,invalid,readOnly}: {
+  label:string;value:string;onChange:(text:string)=>void;theme:Theme;numeric?:boolean;multiline?:boolean;
+  secure?:boolean;keyboardType?:KeyboardTypeOptions;search?:boolean;reduce?:boolean;invalid?:boolean;readOnly?:boolean;
+}) {
+  const [focused,setFocused] = useState(false);
+  const {fontScale} = useWindowDimensions();
+  const floating = focused || value.length > 0;
+  const lift = useRef(new Animated.Value(floating ? 1 : 0)).current;
+  const [labelHeight,setLabelHeight] = useState(18 * fontScale);
+  useEffect(() => {
+    Animated.timing(lift,{toValue:floating?1:0,duration:reduce?0:130,useNativeDriver:false}).start();
+  },[floating,lift,reduce]);
+  const color=invalid?theme.warning:theme.primary;
+  const left=search?44:12;
+  return <View style={{marginTop:Math.max(8,labelHeight/2),backgroundColor:theme.surface,borderColor:invalid?theme.warning:focused?theme.primary:theme.outline,
+    borderWidth:focused||invalid?2:1,borderRadius:8,flexDirection:'row',alignItems:multiline?'flex-start':'center',minHeight:56}}>
+    {search && <View style={{paddingLeft:12}}><Icon name="search" color={theme.primary}/></View>}
+    <TextInput accessibilityLabel={label} accessibilityState={{disabled:!!readOnly}} editable={!readOnly}
+      value={value} onChangeText={onChange} onFocus={()=>setFocused(true)} onBlur={()=>setFocused(false)}
+      multiline={multiline} secureTextEntry={secure} keyboardType={keyboardType ?? (numeric?'decimal-pad':'default')}
+      autoCorrect={!numeric&&!secure&&!search&&keyboardType!=='phone-pad'} selectionColor={theme.primary}
+      style={{flex:1,minHeight:Math.max(54,34+20*fontScale),paddingHorizontal:12,paddingVertical:14,
+        fontSize:16,color:theme.primary, textAlignVertical:multiline?'top':'center'}} />
+    <Animated.View pointerEvents="none" accessible={false} onLayout={e=>setLabelHeight(e.nativeEvent.layout.height)}
+      style={{position:'absolute',left, maxWidth:search?'69%':'90%', paddingHorizontal:4,backgroundColor:theme.surface,
+        top:lift.interpolate({inputRange:[0,1],outputRange:[16,-labelHeight/2]})}}>
+      <Animated.Text accessible={false} style={{color,fontFamily:'google-sans-flex-500',
+        fontSize:lift.interpolate({inputRange:[0,1],outputRange:[16,13]})}}>{label}</Animated.Text>
+    </Animated.View>
+    {search && value!=='' && <Pressable accessibilityRole="button" accessibilityLabel={'Clear '+label.toLowerCase()}
+      onPress={()=>onChange('')} style={{width:48,height:48,alignItems:'center',justifyContent:'center'}}>
+      <Icon name="close" color={theme.primary}/></Pressable>}
+  </View>;
+}
+
+export type Choice = {value:string;label:string};
+export function Selection({label,value,options,onChange,theme}: {
+  label:string;value:string;options:Choice[];onChange:(value:string)=>void;theme:Theme;
+}) {
+  const [open,setOpen]=useState(false);
+  const s=mobileStyles(theme);
+  return <View style={s.pill}>
+    <Pressable accessibilityRole="button" accessibilityLabel={label+', '+(options.find(x=>x.value===value)?.label ?? value)}
+      accessibilityState={{expanded:open}} onPress={()=>setOpen(true)} style={{minHeight:48,flexDirection:'row',alignItems:'center',gap:8}}>
+      <View style={{flex:1,gap:4}}><Text style={s.label}>{label}</Text>
+        <Text style={s.strong}>{options.find(x=>x.value===value)?.label ?? value}</Text></View>
+      <Icon name="down" color={theme.primary}/>
+    </Pressable>
+    <Modal visible={open} transparent animationType="none" onRequestClose={()=>setOpen(false)}>
+      <View style={{flex:1,justifyContent:'flex-end',backgroundColor:'#00000080'}}>
+        <Pressable style={StyleSheet.absoluteFill} accessible={false} onPress={()=>setOpen(false)}/>
+        <View accessibilityViewIsModal style={{backgroundColor:theme.surface,borderTopLeftRadius:24,borderTopRightRadius:24,
+          maxHeight:'80%',padding:16,paddingBottom:32,gap:8}}>
+          <View style={s.row}><Text style={s.heading}>{label}</Text>
+            <Pressable accessibilityRole="button" accessibilityLabel="Close selection" onPress={()=>setOpen(false)}
+              style={{width:48,height:48,justifyContent:'center',alignItems:'center'}}><Icon name="close" color={theme.primary}/></Pressable></View>
+          <ScrollView keyboardShouldPersistTaps="handled">
+            {options.map(option=><Pressable key={option.value} accessibilityRole="radio"
+              accessibilityState={{checked:value===option.value}}
+              onPress={()=>{onChange(option.value);setOpen(false);}}
+              style={[s.settingsRow,value===option.value&&{backgroundColor:theme.selected,paddingHorizontal:8,borderRadius:8}]}>
+              <Text style={[s.body,{flex:1}]}>{option.label}</Text>{value===option.value&&<Icon name="check" color={theme.primary}/>}
+            </Pressable>)}
+          </ScrollView>
+        </View>
+      </View>
+    </Modal>
+  </View>;
+}

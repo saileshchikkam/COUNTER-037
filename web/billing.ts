@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useEffect, useRef, useState } from 'react';
 import type { Appearance } from './appearance';
+
+export const FinancialRevision = createContext('');
 
 export type Party = { name: string; mobile: string; gstin: string; address: string };
 export type Profile = { name: string; gstin: string; address: string; phone: string;
@@ -20,7 +22,28 @@ export type Invoice = Draft | Issued;
 export type Preview = { page: number; pages: number; image: string; result: Result; address_warning?: string | null };
 export type Theme = 'light' | 'dark' | 'system';
 export type ProductionStatus = 'setup' | 'approval-required' | 'approved' | 'active';
-export type Initial = { editionName?: string; productionStatus?: ProductionStatus; profile: Profile; states: Record<string, string>; record: Invoice; theme: Theme; preview: Preview; saved: boolean;
+export type LinkedNumberingConfig = {
+  year: number; initial: number; padding: number; pad: boolean;
+  use_prefix: boolean; prefix: string; use_year: boolean; separator: string; head: string;
+};
+export type LinkedNumbering = {
+  next: string[]; currentNext?: string | null; lastKnown?: string | null;
+  lastIssued?: string | null; lastIssuedOrdinal?: number; businessDate: string; dateMismatch: boolean;
+  year: number; cursor: number; authority: string; authorityHolder?: 'desktop' | 'phone';
+  authorityRevision?: number; localAuthorized?: boolean; minimumWidth: number; reason?: string;
+  revision?: number; config?: LinkedNumberingConfig; locked?: boolean; preview?: string[];
+  pendingChange?: (LinkedNumberingConfig & { baseRevision: number; reason: string; updated: string }) | null;
+};
+export type EditionInfo = {
+  id: 'public' | 'private';
+  name: string;
+  label: string;
+  version: string;
+  subtitle: string;
+  markStyle: 'receipt' | 'monochrome';
+  isPrivate: boolean;
+};
+export type Initial = { desktop?: boolean; mobileLink?: boolean; edition?: EditionInfo; editionName?: string; productionStatus?: ProductionStatus; profile: Profile; states: Record<string, string>; record: Invoice; theme: Theme; preview: Preview; saved: boolean;
   preferences: { supply: string; auto_pdf: boolean; start_number: number }; appearance?: Appearance };
 export const mode = () => document.querySelector<HTMLMetaElement>('meta[name="counter-mode"]')?.content;
 export const isProduction = () => mode() === 'production';
@@ -67,7 +90,16 @@ export async function downloadFile(action: string, data: object, fallback: strin
   const url = URL.createObjectURL(await response.blob());
   const link = document.createElement('a');
   link.href = url;
-  link.download = response.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)?.[1] || fallback;
+  const disposition = response.headers.get('Content-Disposition') || '';
+  const utf8Match = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
+  const asciiMatch = disposition.match(/filename="([^"]+)"/)?.[1];
+  let chosen = fallback;
+  if (utf8Match) {
+    try { chosen = decodeURIComponent(utf8Match); } catch { chosen = asciiMatch || fallback; }
+  } else if (asciiMatch) {
+    chosen = asciiMatch;
+  }
+  link.download = chosen;
   document.body.append(link);
   link.click();
   link.remove();

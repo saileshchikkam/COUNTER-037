@@ -1,0 +1,56 @@
+import {StyleSheet} from 'react-native';
+
+export const scheme = {
+  light: {canvas: '#F5F5F5', surface: '#FFFFFF', border: '#DADADA', outline: '#707070',
+    primary: '#171717', muted: '#404040', onPrimary: '#FFFFFF', warning: '#8A3917', selected: '#E5E5E5'},
+  dark: {canvas: '#101010', surface: '#1C1C1C', border: '#383838', outline: '#8B8B8B',
+    primary: '#F5F5F5', muted: '#D0D0D0', onPrimary: '#171717', warning: '#FFAC86', selected: '#383838'},
+};
+export type Theme = typeof scheme.light;
+
+export function mobileStyles(theme: Theme) {
+  return StyleSheet.create({
+    safe: {flex: 1, backgroundColor: theme.canvas},
+    screen: {paddingHorizontal: 16, paddingTop: 12, gap: 16},
+    brand: {flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 8},
+    brandMark: {width: 52, height: 52, tintColor: theme.primary},
+    brandText: {flex: 1},
+    brandTitle: {color: theme.primary, fontFamily: 'google-sans-flex-700', fontSize: 20},
+    heading: {color: theme.primary, fontFamily: 'google-sans-flex-700', fontSize: 26, flexShrink: 1},
+    sectionHeading: {color: theme.primary, fontFamily: 'google-sans-flex-700', fontSize: 18},
+    section: {padding: 16, gap: 16, backgroundColor: theme.surface, borderColor: theme.border,
+      borderWidth: 1, borderRadius: 16},
+    body: {color: theme.primary, fontSize: 16, fontFamily: 'google-sans-flex-400'},
+    label: {color: theme.muted, fontSize: 15, fontFamily: 'google-sans-flex-500', flexShrink: 1},
+    strong: {color: theme.primary, fontFamily: 'google-sans-flex-600', fontSize: 17, flexShrink: 1},
+    value: {color: theme.primary, fontFamily: 'google-sans-flex-700', fontSize: 28, fontVariant: ['tabular-nums']},
+    heroValue: {color: theme.primary, fontFamily: 'google-sans-flex-700', fontSize: 38, fontVariant: ['tabular-nums']},
+    row: {flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8},
+    column: {flexGrow: 1, flexBasis: 120, gap: 4},
+    action: {minHeight: 48, minWidth: 48, borderRadius: 28, paddingHorizontal: 16, paddingVertical: 12,
+      flexDirection: 'row', gap: 8, justifyContent: 'center', alignItems: 'center', borderWidth: 1,
+      borderColor: theme.primary, backgroundColor: theme.primary, flexShrink: 1},
+    actionLabel: {color: theme.onPrimary, fontFamily: 'google-sans-flex-600', fontSize: 15, textAlign: 'center', flexShrink: 1},
+    secondary: {borderColor: theme.outline, backgroundColor: theme.surface},
+    secondaryLabel: {color: theme.primary},
+    disabled: {opacity: .45},
+    item: {borderTopWidth: 1, borderTopColor: theme.border, paddingVertical: 12, gap: 4},
+    detailRow: {flexDirection:'row', alignItems:'center', gap:12, minHeight:64, paddingVertical:12,
+      borderBottomWidth:1, borderBottomColor:theme.border},
+    settingsRow: {flexDirection:'row',alignItems:'center',gap:12,minHeight:56,paddingVertical:12,
+      borderTopWidth:1,borderTopColor:theme.border},
+    warning: {color: theme.warning, fontSize: 15, fontFamily:'google-sans-flex-500'},
+    navigation: {flexDirection: 'row', alignItems: 'stretch', borderWidth: 1, borderColor: theme.outline,
+      borderRadius: 36, padding: 5, backgroundColor: theme.surface, position:'absolute', left:12, right:12, elevation:3},
+    navButton: {flex: 1, minHeight: 54, minWidth:48, paddingHorizontal: 2, paddingVertical: 6, gap:4,
+      justifyContent: 'center', alignItems: 'center',borderRadius:30},
+    navActive: {backgroundColor:theme.selected},
+    navLabel: {color:theme.primary,fontSize:12,fontFamily:'google-sans-flex-500',textAlign:'center'},
+    navSelected: {fontFamily:'google-sans-flex-700'},
+    status: {flexDirection:'row',alignItems:'center',gap:8,minHeight:48},
+    pill: {borderWidth:1,borderColor:theme.outline,borderRadius:16,padding:12,flexGrow:1,flexBasis:132, minHeight:56},
+    divider: {height:1,backgroundColor:theme.border},
+    startup: {flex:1, justifyContent:'center', alignItems:'center', padding:24, gap:16},
+    startupMark:{width:96,height:96,tintColor:theme.primary},
+  });
+}

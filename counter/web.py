@@ -3,7 +3,7 @@
 from argparse import ArgumentParser
 from base64 import b64encode
 from collections import deque
-from contextlib import closing
+from contextlib import closing, nullcontext
 from datetime import datetime, timezone
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -19,18 +19,20 @@ import re
 import shutil
 import sqlite3
 import sys
+import unicodedata
+from urllib.parse import quote
 from uuid import uuid4
 
 from PySide6.QtCore import QBuffer, QIODevice, QLockFile, QSize
 from PySide6.QtGui import QGuiApplication, QImage, QPainter
 from PySide6.QtPdf import QPdfDocument
 
-from .document import HEIGHT, WIDTH, Document, export_pdf, render, write_pdf
+from .renderer import HEIGHT, WIDTH, Document, FONT_SCALE, LEFT_ALIGN, export_pdf, face, render, wrapped_layout, write_pdf
 from .domain import STATES, TEMPLATE, BillingError, draft_data, final_values, item_data, new_draft, party_data, require
-from .documents import Documents, READABLE_LAYOUTS
-from .branding import edition_name, mark_path
+from .documents import Documents, READABLE_LAYOUTS, customer_first_pdf_name
+from .branding import edition_name, mark_path, mark_style
+from .edition import edition_config
 from .numbering import configured_year, year_for_date
-from . import invoice_layout
 from .fonts import load_fonts
 from . import catalog
 from .invoice_book import month_records, months
@@ -55,8 +57,8 @@ def party_address_fits(value):
     if not value:
         return True
     # Match the approved recipient field at the renderer's minimum text size.
-    scale = invoice_layout.FONT_SCALE
-    _, height = invoice_layout.wrapped_layout(value, 256 * scale, invoice_layout.face(6.5), invoice_layout.LEFT_ALIGN)
+    scale = FONT_SCALE
+    _, height = wrapped_layout(value, 256 * scale, face(6.5), LEFT_ALIGN)
     return height <= 20 * scale
 AMOUNTS = ('gross', 'taxable', 'tax', 'cgst', 'sgst', 'igst')
 
@@ -108,7 +110,7 @@ def open_environment(root, mode, *, seed_private=False, create=False, legacy=Fal
             store.set_setting(TEST_SETTING, mode != PRODUCTION)
             store.set_setting(ENVIRONMENT, mode)
         profile_path = PRIVATE / 'supplier-test-profile.json'
-        if seed_private and not store.profile()['name'] and profile_path.is_file():
+        if seed_private and edition_config()['editionId'] == 'private' and not store.profile()['name'] and profile_path.is_file():
             store.save_profile({**json.loads(profile_path.read_text(encoding='utf-8')), 'series': TEST_SERIES})
         if not store.setting('catalog_history_v1'):
             with store.transaction():
@@ -130,8 +132,10 @@ def open_test_store(root, *, seed_private=True):
 
 
 class Billing:
-    def __init__(self, store, document_root=None):
+    def __init__(self, store, document_root=None, *, mobile_link=None, edition=None):
         self.store = store
+        self.mobile_link = mobile_link
+        self.edition = edition or edition_config()
         self.installed = document_root is not None
         self.mode = store.setting(ENVIRONMENT, DEVELOPMENT)
         self.testing = self.mode != PRODUCTION
@@ -143,6 +147,20 @@ class Billing:
         self.recovery = folder / 'Recovery Copies'
         self.vault = Vault(store, self.backups, store.root.parent / f'{store.root.name}-backups' if not self.installed else None,
                            environment=self.mode)
+        self.linked_vault = None
+        self.private_updates = None
+        if mobile_link:
+            from .private_recovery import LinkedVault
+            from .private_update import UpdateTask
+            self.linked_vault = LinkedVault(self)
+            schema = store.db.execute('PRAGMA user_version').fetchone()[0]
+            os_build = sys.getwindowsversion().build if sys.platform == 'win32' else 0
+            trust_root = Path(sys._MEIPASS) if getattr(sys, 'frozen', False) else store.root.parent
+            cfg_name = f"{self.edition['windows'].get('updateProduct', 'private-update')}.json"
+            cfg_file = trust_root / cfg_name
+            if self.edition['editionId'] == 'private' and not cfg_file.is_file():
+                cfg_file = trust_root / 'private-update.json'
+            self.private_updates = UpdateTask(cfg_file, store.root.parent / 'update-staging', schema, os_build, edition=self.edition)
         self.archive_queue = deque()
         self.next_archive_scan = 0
         self.archive_errors = {}
@@ -192,11 +210,26 @@ class Billing:
             initial['appearance'] = self.store.setting('desktop_appearance', DEFAULT_APPEARANCE)
         if not self.testing:
             initial['productionStatus'] = production_status(self.store)
+        if self.mobile_link:
+            initial['mobileLink'] = True
+        ed = self.edition
+        initial['edition'] = {
+            'id': ed['editionId'],
+            'name': ed['productName'],
+            'label': ed['editionLabel'],
+            'version': ed['version'],
+            'subtitle': ed['subtitle'],
+            'markStyle': mark_style(),
+            'isPrivate': ed['editionId'] == 'private',
+        }
         initial['editionName'] = edition_name()
         return initial
 
     def new(self):
-        return new_draft(self.preferences()['supply'] or self.store.profile()['state'])
+        draft = new_draft(self.preferences()['supply'] or self.store.profile()['state'])
+        if self.mobile_link:
+            draft['date'] = self.mobile_link.witness.today()
+        return draft
 
     def preferences(self):
         return {'supply': self.store.setting('default_supply', ''), 'auto_pdf': self.store.setting('auto_pdf', True),
@@ -218,7 +251,7 @@ class Billing:
         warning = None if document.issued or party_address_fits(document.data['party']['address']) else ADDRESS_WARNING
         return {**document_image(document, data['page']), 'result': wire_result(document.result), 'address_warning': warning}
 
-    def archive(self, invoice, *, recover=True):
+    def archive(self, invoice, *, recover=True, incoming=None):
         existing = self.store.archived_document(invoice)
         if not existing and invoice['document']['status'] == 'ready':
             readable = [self.documents.pdf_path(invoice, include_name=named, legacy=legacy)
@@ -228,14 +261,30 @@ class Billing:
                 verified = next((path for path in copies if file_hash(path) == invoice['document']['checksum']), None)
                 require(verified, 'The readable PDF failed its checksum. Restore a verified backup.')
                 existing = self.store.archive(invoice, lambda path: shutil.copyfile(verified, path))
+        origin = self.store.setting(f"mobile.original.{invoice['id']}")
+        if incoming is not None:
+            data, digest = incoming
+            require(self.testing and origin == 'android-v1' and
+                    invoice['document']['checksum'] in (None, '', digest) and
+                    (existing is None or file_hash(existing) == digest),
+                    'The incoming original conflicts with the recorded document.')
+            if not existing:
+                existing = self.store.archive(invoice, lambda path: path.write_bytes(data), expected_checksum=digest)
         if not existing:
+            require(origin in (None, 'windows-v1'), 'Waiting for the Android original. Reconnect the paired phone to archive it.')
             require(recover or invoice['document']['status'] != 'ready',
                     'An original PDF is missing. Use a verified backup or recover it from Invoice Book.')
             require(invoice['template_version'] in ((TEMPLATE, 'v1.2-provisional') if self.testing else (PRODUCTION_TEMPLATE,)),
                     'The original PDF is missing and its historical template is unavailable.')
             existing = self.store.archive(invoice, lambda path: write_pdf(path, Document.from_data(invoice, testing=self.testing)))
-        self.documents.pdf(self.store.invoice(invoice['id']), existing,
-                           include_name=self.store.setting('readable_customer_names', True))
+        stored_invoice = self.store.invoice(invoice['id'])
+        include_name = self.store.setting('readable_customer_names', True)
+        if self.mobile_link:
+            historical = [self.documents.pdf_path(stored_invoice, include_name=named) for named in (False, True)]
+            if not any(path.is_file() and file_hash(path) == stored_invoice['document']['checksum'] for path in historical):
+                self.documents.pdf(stored_invoice, existing, include_name=include_name, customer_first=True)
+        else:
+            self.documents.pdf(stored_invoice, existing, include_name=include_name)
         self.archive_errors.pop(invoice['id'], None)
         return existing
 
@@ -257,7 +306,7 @@ class Billing:
             files = [path for path in folder.glob(pattern) if path.resolve() == path and path.is_file()]
             timestamps = [path.stat().st_mtime for path in files]
             return len(files), datetime.fromtimestamp(max(timestamps), timezone.utc).isoformat() if timestamps else ''
-        pdf_count, last_pdf = counts(pdf, '*/* 20[0-9][0-9]/Invoice PDFs/*/Invoice-*.pdf')
+        pdf_count, last_pdf = counts(pdf, '*/* 20[0-9][0-9]/Invoice PDFs/*/*.pdf')
         excel_counts = (counts(pdf, '*/* 20[0-9][0-9]/Sales Excel Sheets/**/*.xlsx'), counts(excel, '**/*.xlsx'))
         excel_count = sum(count for count, _ in excel_counts)
         last_excel = max(stamp for _, stamp in excel_counts)
@@ -333,6 +382,22 @@ class Billing:
             pdf.close()
 
     def finalize(self, record):
+        if self.mobile_link:
+            issued = self.store.invoice(record['id'])
+            if issued:
+                try:
+                    self.archive(issued)
+                except (OSError, BillingError, RuntimeError, sqlite3.Error) as error:
+                    prefix = 'Test invoice finalized.' if self.testing else 'Invoice finalized.'
+                    warning = (prefix + ' The original PDF is saved, but its readable copy needs attention.'
+                               if self.store.invoice(issued['id'])['document']['status'] == 'ready'
+                               else prefix + ' Its PDF archive is pending.')
+                    self.archive_errors[issued['id']] = str(error) if isinstance(error, BillingError) else warning
+                    return {'record': wire_record(self.store.invoice(issued['id'])),
+                            'local': True, 'warning': warning + ' Use Retry invoice archives in Data Vault.'}
+                self.mobile_link.ensure_desktop_archive(self, self.store.invoice(issued['id']))
+                return {'record': wire_record(self.store.invoice(issued['id'])), 'local': True}
+            return self.mobile_link.finalize_bill(self, record)
         require(self.store.profile()['series'] == self.series, 'Configure the business for this store before issuing.')
         if not self.store.invoice(record['id']):
             require(party_address_fits(party_data(record['party'])['address']), ADDRESS_WARNING)
@@ -360,6 +425,9 @@ class Billing:
                 original = self.archive(invoice)
             except OSError as error:
                 raise BillingError('The permanent PDF could not be saved. Check storage and retry the archive in Data Vault.') from error
+            if self.mobile_link:
+                filename = customer_first_pdf_name(invoice, include_name=self.store.setting('readable_customer_names', True))
+                return original.read_bytes(), filename
             prefix = 'COUNTER-037-TEST' if self.testing else 'Invoice'
             return original.read_bytes(), f"{prefix}-{invoice['number'].replace('/', '_')}.pdf"
         document = self.document(record)
@@ -395,6 +463,61 @@ class Billing:
 
     def action(self, action, data):
         store = self.store
+        if action.startswith('private-'):
+            require(self.mobile_link is not None, 'Private maintenance is available only in the linked pilot.')
+            if action == 'private-update-status':
+                return self.private_updates.status()
+            if action in ('private-update-check', 'private-update-download'):
+                return self.private_updates.submit(action.rsplit('-', 1)[1], data.get('access'))
+            if action == 'private-update-prepare':
+                from .private_update import prepare_windows
+                return prepare_windows(self)
+            if action == 'private-recovery-status':
+                return self.linked_vault.status()
+            if action == 'private-recovery-backup':
+                return self.linked_vault.create('manual')
+            if action == 'private-recovery-review':
+                result = self.linked_vault.create('replacement')
+                return {**result, 'status': 'review-required',
+                        'message': 'Recover the original phone and reconcile later invoices. A backup cannot activate a replacement phone.'}
+            if action == 'private-diagnostics':
+                from .private_update import PROTOCOL
+                import platform
+                health = self.mobile_link.financial_status(store)
+                status = self.mobile_link.status()
+                return {'version': self.edition['version'], 'os': platform.system(), 'osVersion': platform.version(),
+                        'schema': store.db.execute('PRAGMA user_version').fetchone()[0], 'protocol': PROTOCOL,
+                        'edition': self.edition['editionId'], 'connection': status.get('status'), 'lastSync': status.get('lastSync'),
+                        'pendingImports': health.get('pendingImports', 0), 'pendingDocuments': health.get('pendingDocuments', 0),
+                        'update': self.private_updates.status()['state'], 'backup': bool(self.linked_vault.status().get('verified'))}
+        if action.startswith('link-'):
+            require(self.mobile_link is not None, 'Desktop Link is available only in the private pilot.')
+            result = self.mobile_link.action(action, data)
+            return {**result, **self.mobile_link.financial_status(store),
+                    'numbering': self.mobile_link.number_status(self.mobile_link.witness.today())}
+        if self.mobile_link:
+            if action == 'numbering':
+                return self.mobile_link.number_status(data.get('date'))
+            if action == 'numbering-preview':
+                return self.mobile_link.preview_numbering(data)
+            if action == 'numbering-save':
+                return self.mobile_link.save_numbering(data)
+            if action == 'issuance-status':
+                record = store.invoice(data['id'])
+                if record:
+                    return {'record': wire_record(record)}
+                submitted = self.mobile_link.submitted_draft(data['id'])
+                if submitted and submitted['date'] != self.mobile_link.witness.today():
+                    return {'pending': True, 'expired': True}
+                return {'pending': submitted is not None}
+            if action in ('save', 'discard', 'book-delete-draft'):
+                submitted = self.mobile_link.submitted_draft(data['id'])
+                if submitted is not None:
+                    require(action == 'save' and draft_data(data) == submitted,
+                            'This draft was sent to the phone and its submitted version is preserved.')
+                    return {'revision': submitted['revision']}
+            require(action not in ('book-void', 'restore'),
+                    'Keep both pilot ledgers and checkpoints for reviewed recovery. The phone controls numbering.')
         match action:
             case 'catalog' | 'catalog-save' | 'catalog-archive' | 'suggest':
                 kind = data['kind']
@@ -449,7 +572,7 @@ class Billing:
             case 'vault':
                 return self.vault_status()
             case 'vault-backup':
-                return {'name': self.vault.create().name}
+                return self.linked_vault.create('manual') if self.linked_vault else {'name': self.vault.create().name}
             case 'vault-secondary':
                 self.vault.save_destination(data['folder'])
                 return {}
@@ -461,6 +584,10 @@ class Billing:
             case 'vault-customer-names':
                 require(type(data.get('include')) is bool, 'Choose whether to include customer names.')
                 store.set_setting('readable_customer_names', data['include'])
+                if self.mobile_link:
+                    with closing(self.mobile_link.witness.connect()) as wdb, wdb:
+                        wdb.execute('INSERT OR REPLACE INTO sync_preferences VALUES(1,?,?)',
+                                    (1 if data['include'] else 0, datetime.now(timezone.utc).isoformat()))
                 self.archive_queue.clear()
                 self.next_archive_scan = 0
                 self.retry_archives()
@@ -633,7 +760,15 @@ class Handler(BaseHTTPRequestHandler):
                          "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
                          "frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
         if filename:
-            self.send_header('Content-Disposition', f'attachment; filename="{filename}"')
+            clean_name = re.sub(r'[\r\n"]', '', filename)
+            suffix = Path(clean_name).suffix or '.pdf'
+            ascii_name = unicodedata.normalize('NFKD', clean_name).encode('ascii', 'ignore').decode('ascii').strip()
+            if not ascii_name or ascii_name == suffix:
+                ascii_name = f'Invoice{suffix}'
+            header = f'attachment; filename="{ascii_name}"'
+            if ascii_name != clean_name:
+                header += f"; filename*=UTF-8''{quote(clean_name, safe=' -_.!~*()')}"
+            self.send_header('Content-Disposition', header)
         self.end_headers()
         try:
             self.wfile.write(body)
@@ -667,10 +802,11 @@ class Handler(BaseHTTPRequestHandler):
         content_type = 'text/javascript' if target.suffix == '.js' else guess_type(target)[0]
         body = target.read_bytes()
         if name == 'index.html':
-            brand = self.server.billing.store.profile()['name'] or edition_name() or 'COUNTER-037'
+            billing = self.server.billing
+            is_priv = billing.edition['editionId'] == 'private'
+            brand = (billing.edition['productName'] if is_priv and billing.mobile_link else '') or billing.store.profile()['name'] or billing.edition['productName'] or 'COUNTER-037'
             body = body.replace(b'__COUNTER_BRAND__', escape(brand, quote=True).encode('utf-8'))
-            mark_style = b'monochrome' if mark_path().name == 'ganesha.svg' else b'receipt'
-            body = body.replace(b'__COUNTER_MARK_STYLE__', mark_style)
+            body = body.replace(b'__COUNTER_MARK_STYLE__', mark_style().encode('ascii'))
             body = body.replace(b'__COUNTER_MODE__', self.server.billing.mode.encode('ascii'))
         self.reply(200, body, content_type or 'application/octet-stream')
 
@@ -705,7 +841,9 @@ class Handler(BaseHTTPRequestHandler):
                 require(original is not None, 'Retry the original PDF archive in Data Vault before printing.')
                 pdf = original.read_bytes()
                 require(sha256(pdf).hexdigest() == invoice['document']['checksum'], 'The original changed during retrieval.')
-                self.reply(200, pdf, 'application/pdf', filename=f"Invoice-{invoice['number'].replace('/', '_')}.pdf")
+                pdf_name = (customer_first_pdf_name(invoice, include_name=self.server.billing.store.setting('readable_customer_names', True))
+                            if self.server.billing.mobile_link else f"Invoice-{invoice['number'].replace('/', '_')}.pdf")
+                self.reply(200, pdf, 'application/pdf', filename=pdf_name)
             elif action == 'book-xlsx':
                 store = self.server.billing.store
                 content = workbook(store, data)
@@ -744,13 +882,21 @@ class LocalServer(HTTPServer):
         self.maintain()
 
     def maintain(self):
-        self.billing.vault.tick()
+        if not self.billing.linked_vault:
+            self.billing.vault.tick()
         self.billing.retry_archives()
+        if self.billing.mobile_link:
+            self.billing.mobile_link.refresh_network()
+            self.billing.mobile_link.drain(self.billing)
+            self.billing.linked_vault.tick()
 
 
-def serve(port, root, *, desktop=None, mode=DEVELOPMENT):
+def serve(port, root, *, desktop=None, mode=DEVELOPMENT, mobile_pilot=False, mobile_lab=False, edition=None):
     require((mode == DEVELOPMENT and desktop is None) or (desktop and mode in (CANDIDATE, PRODUCTION) and port == 0),
             'Installed stores require a private authenticated desktop session on an assigned port.')
+    require(not mobile_pilot or (desktop and mode == CANDIDATE),
+            'Desktop Link requires the isolated candidate environment.')
+    active_edition = edition or edition_config()
     app = QGuiApplication([sys.argv[0]])
     load_fonts(app)
     if desktop:
@@ -764,11 +910,12 @@ def serve(port, root, *, desktop=None, mode=DEVELOPMENT):
     require(lock.tryLock(0), 'Billing Studio is already using this data directory.')
     try:
         with LocalServer(('127.0.0.1', port), Handler) as server, closing(
-                open_test_store(root) if desktop is None else open_environment(root, mode)) as store:
+                open_test_store(root) if desktop is None else open_environment(root, mode)) as store, (
+                private_mobile_link(root.parent / 'witness', lab=mobile_lab, edition=active_edition['editionId']) if mobile_pilot else nullcontext()) as link:
             if desktop:
                 server.desktop_token = token
                 server.desktop_channel = channel
-            server.billing = Billing(store, document_root if desktop else None)
+            server.billing = Billing(store, document_root if desktop else None, mobile_link=link, edition=active_edition)
             host = '127.0.0.1' if port == 0 else 'localhost'
             url = f'http://{host}:{server.server_port}/'
             if desktop:
@@ -781,6 +928,11 @@ def serve(port, root, *, desktop=None, mode=DEVELOPMENT):
         lock.unlock()
 
 
+def private_mobile_link(folder, *, lab=False, edition=None):
+    from .mobile_link import MobileLink
+    return MobileLink(folder, lab=lab, edition=edition)
+
+
 def main():
     parser = ArgumentParser(description='COUNTER-037 Material Web test workspace')
     parser.add_argument('--port', type=int)
@@ -790,7 +942,10 @@ def main():
     args = parser.parse_args()
     root = args.data_dir.resolve()
     require(args.workspace.resolve() == PROJECT, 'Start Billing Studio from the selected source workspace.')
-    require(PRIVATE.resolve() in root.parents or APP_DATA.resolve() in root.parents,
+    consolidated = (PROJECT.parent / 'Data' / 'Development').resolve()
+    require(PRIVATE.resolve() in root.parents or APP_DATA.resolve() in root.parents
+            or (PROJECT.name == 'Development' and PROJECT.parent.name == 'COUNTER-037'
+                and consolidated in root.parents),
             'Choose a COUNTER-037 local testing directory.')
     require((DIST / 'index.html').is_file(), 'Build Billing Studio with npm.cmd run build first.')
     if args.desktop:

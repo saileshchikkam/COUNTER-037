@@ -13,8 +13,8 @@ const partyFields: { key: keyof Party; name: string; max: number; type?: 'textar
   { key: 'address', name: 'Address', max: 240, type: 'textarea' },
 ];
 
-export function Editor({ record, proposedNumber, openNumbering, supplierState, states, result, busy, error, addressWarning, update, actions }: {
-  record: Invoice; proposedNumber?: string; openNumbering: () => void; supplierState: string; states: SelectOption[]; result?: Result; busy: boolean; error?: string;
+export function Editor({ record, proposedNumber, linkedNumberHint, currentBusinessDate, openNumbering, supplierState, states, result, busy, error, addressWarning, update, actions }: {
+  record: Invoice; proposedNumber?: string; linkedNumberHint?: string; currentBusinessDate?: string; openNumbering?: () => void; supplierState: string; states: SelectOption[]; result?: Result; busy: boolean; error?: string;
   addressWarning?: string | null;
   update: (patch: Partial<Draft>) => void;
   actions: { findCustomer: () => void; saveCustomer: () => void; findProduct: () => void; saveProduct: () => void;
@@ -66,8 +66,8 @@ export function Editor({ record, proposedNumber, openNumbering, supplierState, s
         <h2 id="invoice-details">Invoice Details</h2>
         <div className="invoice-fields">
           <div className="number-proposal">
-            <Field label="Invoice number" readOnly value={issued ? record.number : proposedNumber ?? 'Checking sequence'} />
-            {!issued && <IconButton icon="edit" label="Open invoice numbering settings" disabled={busy} onClick={openNumbering} />}
+            <Field label="Invoice number" readOnly value={issued ? record.number : proposedNumber ?? (linkedNumberHint ? '—' : 'Checking sequence')} />
+            {!issued && openNumbering && <IconButton icon="edit" label="Open invoice numbering settings" disabled={busy} onClick={openNumbering} />}
           </div>
           <Field id="invoice-date" label="Dated" type="date" value={record.date} readOnly={issued || busy}
             onValue={date => { if (date) update({ date }); }} />
@@ -76,7 +76,11 @@ export function Editor({ record, proposedNumber, openNumbering, supplierState, s
           <Select id="reverse" label="Reverse charge" value={record.reverse ? 'yes' : 'no'} disabled={issued || busy}
             options={[[ 'no', 'No' ], [ 'yes', 'Yes' ]]} onValue={reverse => update({ reverse: reverse === 'yes' })} />
         </div>
-        {!issued && <small className="number-hint">Invoice number is assigned on finalization.</small>}
+        {!issued && <small className="number-hint">{linkedNumberHint ?? 'Invoice number is assigned on finalization.'}</small>}
+        {!issued && currentBusinessDate && currentBusinessDate !== record.date && <div className="linked-date-review" role="status">
+          <p>This draft is dated {record.date}. Today in Asia/Kolkata is {currentBusinessDate}. Your customer and items will be preserved. Review the updated draft before finalizing.</p>
+          <Button kind="outlined" disabled={busy} onClick={()=>update({date: currentBusinessDate})}>Update to today's date</Button>
+        </div>}
         {!issued && isProduction() && <label><input type="checkbox" checked={record.transaction === 'ordinary-domestic-goods'}
           disabled={busy} onChange={event => update({ transaction: event.currentTarget.checked ? 'ordinary-domestic-goods' : '' })} />
           Ordinary domestic goods with the applicable place of supply confirmed</label>}

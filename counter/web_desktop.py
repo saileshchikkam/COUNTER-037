@@ -17,7 +17,7 @@ from PySide6.QtGui import QIcon, QKeySequence, QShortcut
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineUrlRequestInterceptor
 from PySide6.QtWebEngineWidgets import QWebEngineView
-from PySide6.QtWidgets import QApplication, QMainWindow, QMessageBox
+from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow, QMessageBox
 
 from .documents import Documents
 from .domain import BillingError, require
@@ -76,12 +76,15 @@ class Page(QWebEnginePage):
 
 
 class Window(QMainWindow):
-    def __init__(self, root, url, token=None):
+    def __init__(self, root, url, token=None, *, private_pilot=False):
         super().__init__()
         self.setWindowTitle(f'{QApplication.applicationName()} | GST Billing Studio')
         self.allow_close = False
         self.closing = False
         self.printing = False
+        self.private_pilot = private_pilot
+        self.update_requested = False
+        self.update_handoff = None
         self.profile = QWebEngineProfile(self)
         self.requests = LocalRequests(url, self.profile, token)
         self.profile.setUrlRequestInterceptor(self.requests)
@@ -138,6 +141,25 @@ class Window(QMainWindow):
         if state in (None, '', f'pending:{self.close_id}') and monotonic() < self.close_deadline:
             QTimer.singleShot(150, self.check_close)
         else:
+            if self.update_requested:
+                self.update_requested = False
+                if state != f'ready:{self.close_id}':
+                    self.closing = False
+                    self.view.setEnabled(True)
+                    QMessageBox.warning(self, 'Update paused', 'Save the current draft before installing the update.')
+                    return
+                try:
+                    origin = self.requests.local.toString().rstrip('/')
+                    request = Request(origin + '/api/private-update-prepare', data=b'{}', headers={
+                        'Content-Type': 'application/json', 'Origin': origin, 'X-Counter-037': 'billing',
+                        'X-Counter-Desktop': self.requests.token.decode('ascii')})
+                    with build_opener(ProxyHandler({})).open(request, timeout=120) as response:
+                        self.update_handoff = json.load(response)
+                except (OSError, ValueError):
+                    self.closing = False
+                    self.view.setEnabled(True)
+                    QMessageBox.warning(self, 'Update paused', 'The installer or recovery backup could not be verified.')
+                    return
             if state not in (f'ready:{self.close_id}', f'startup:{self.close_id}'):
                 result = QMessageBox.warning(self, 'Draft not saved', 'Retry saving, stay open, or close and discard unsaved changes.',
                                              QMessageBox.StandardButton.Retry | QMessageBox.StandardButton.Discard |
@@ -157,6 +179,27 @@ class Window(QMainWindow):
         self.showMaximized() if self.isFullScreen() else self.showFullScreen()
 
     def command(self, path):
+        if path == '/desktop-command/update' and self.private_pilot and self.requests.token and not (self.printing or self.closing):
+            approval = QMessageBox.question(self, 'Install private update?',
+                'Billing Studio will save your draft, verify a recovery backup and close before opening Windows Setup.')
+            if approval == QMessageBox.StandardButton.Yes:
+                self.update_requested = True
+                self.begin_close()
+            return
+        if path == '/desktop-command/pick-secondary' and self.requests.token and not (self.printing or self.closing):
+            chosen = QFileDialog.getExistingDirectory(self, 'Choose secondary backup folder')
+            if chosen:
+                try:
+                    origin = self.requests.local.toString().rstrip('/')
+                    request = Request(origin + '/api/vault-secondary', data=json.dumps({'folder': chosen}).encode(), headers={
+                        'Content-Type': 'application/json', 'Origin': origin, 'X-Counter-037': 'billing',
+                        'X-Counter-Desktop': self.requests.token.decode('ascii')})
+                    with build_opener(ProxyHandler({})).open(request, timeout=10) as response:
+                        response.read()
+                    self.page.runJavaScript("document.dispatchEvent(new CustomEvent('counter:vault-refresh'));")
+                except (OSError, ValueError):
+                    QMessageBox.warning(self, 'Folder unavailable', 'Choose an existing local folder or removable drive.')
+            return
         if path == '/desktop-command/windowed':
             if self.isFullScreen():
                 self.showMaximized()
@@ -201,7 +244,7 @@ def show_window(app, window, *, fullscreen=False):
     return result
 
 
-def release_desktop(app, root, documents, *, production=False):
+def release_desktop(app, root, documents, *, production=False, mobile_arguments=None, enable_link=False):
     key = sha256(str(root).casefold().encode()).hexdigest()[:32]
     activation = f'COUNTER-037-focus-{key}'
     lock = QLockFile(str(root / 'desktop.lock'))
@@ -225,7 +268,10 @@ def release_desktop(app, root, documents, *, production=False):
     worker = QProcess()
     worker.setProcessEnvironment(environment)
     worker.setProgram(sys.executable)
-    worker.setArguments(['--worker', str(documents), *(['--production'] if production else [])])
+    if mobile_arguments is None:
+        worker.setArguments(['--worker', str(documents), *(['--production'] if production else [])])
+    else:
+        worker.setArguments([*mobile_arguments, '--worker'])
     worker.start()
     channel = None
     try:
@@ -238,8 +284,9 @@ def release_desktop(app, root, documents, *, production=False):
         require(url.scheme() == 'http' and url.host() == '127.0.0.1' and url.port() > 0 and url.path() == '/',
                 'The billing engine could not open its data store. Check its database and permissions.')
         ready.close()
-        app.setWindowIcon(QIcon(str(Path(sys._MEIPASS) / 'counter-mark.ico')))
-        window = Window(documents, address, token.encode('ascii'))
+        if getattr(sys, 'frozen', False):
+            app.setWindowIcon(QIcon(str(Path(sys._MEIPASS) / 'counter-mark.ico')))
+        window = Window(documents, address, token.encode('ascii'), private_pilot=(mobile_arguments is not None or enable_link))
 
         def activate():
             while activator.hasPendingConnections():
@@ -251,7 +298,7 @@ def release_desktop(app, root, documents, *, production=False):
         activator.newConnection.connect(activate)
         if activator.hasPendingConnections():
             activate()
-        return show_window(app, window, fullscreen=True)
+        result = show_window(app, window, fullscreen=True)
     finally:
         if channel:
             channel.abort()
@@ -261,6 +308,18 @@ def release_desktop(app, root, documents, *, production=False):
                 worker.kill()
                 worker.waitForFinished(2000)
         lock.unlock()
+    if (mobile_arguments is not None or enable_link) and window.update_handoff:
+        from .storage import file_hash
+        import os
+        package = Path(window.update_handoff['path'])
+        staging = (root.parent / 'update-staging').resolve()
+        if package.parent == staging and package.resolve() == package and package.is_file() and (
+                file_hash(package) == window.update_handoff['sha256']):
+            try:
+                os.startfile(str(package))
+            except OSError:
+                QMessageBox.warning(None, 'Update paused', 'Windows could not open the verified installer.')
+    return result
 
 
 def launch(root, port):

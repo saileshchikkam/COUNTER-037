@@ -46,6 +46,19 @@ Recovery Copies/
 *.msi
 desktop.lock
 /web/ganesha.svg
+/editions/*.local.json
+/counter/edition-name.txt
 !/docs/images/counter-mark.png
 !/docs/images/billing-studio-light.png
 !/docs/images/billing-studio-dark.png
+
+# Local signing and edition overlays
+*.apk
+*.dpapi
+*.jks
+*.keystore
+/editions/edition-private.json
+/editions/private.json
+!/mobile/phase01a/app/android/app/src/public/res/drawable-xxxhdpi/pilot_mark.png
+
+!/mobile/phase01a/app/icons/*.png

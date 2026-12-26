@@ -1,0 +1,4 @@
+<paths>
+    <files-path name="verified-pilot-originals" path="phase02-originals/" />
+    <cache-path name="shared-pilot-originals" path="shared-originals/" />
+</paths>

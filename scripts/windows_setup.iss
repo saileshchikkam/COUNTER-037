@@ -1,18 +1,24 @@
 #ifndef EditionName
   #define EditionName "COUNTER-037"
   #define EditionAppId "65138D51-7FE8-4B0B-B369-638530822039"
-  #define EditionMutex "COUNTER-037-ReleaseCandidate"
+  #define EditionMutex "COUNTER-037-Public"
   #define EditionAumid "COUNTER-037.GSTBillingStudio"
   #define EditionSlug "COUNTER-037"
+#endif
+#ifndef EditionVersion
+  #define EditionVersion "0.6.0-dev"
+#endif
+#ifndef DefaultInstallDir
+  #define DefaultInstallDir "{autopf}\" + EditionName
 #endif
 
 [Setup]
 AppId={{{#EditionAppId}}
 AppName={#EditionName}
-AppVersion=1.0.0-rc4
-AppVerName={#EditionName} 1.0.0-rc4
+AppVersion={#EditionVersion}
+AppVerName={#EditionName} {#EditionVersion}
 AppPublisher=COUNTER-037
-DefaultDirName={autopf}\{#EditionName}
+DefaultDirName={#DefaultInstallDir}
 DefaultGroupName={#EditionName}
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog commandline
@@ -23,9 +29,9 @@ DisableDirPage=no
 DisableProgramGroupPage=yes
 UninstallDisplayIcon={app}\COUNTER-037.exe
 SetupIconFile={#SetupIcon}
-VersionInfoVersion=1.0.0.5
-VersionInfoDescription=COUNTER-037 private Windows release candidate
-OutputBaseFilename={#EditionSlug}-Setup-v1.0.0-rc4-x64
+VersionInfoVersion=0.6.0.0
+VersionInfoDescription=COUNTER-037 local-first GST billing studio
+OutputBaseFilename={#EditionSlug}-Setup-{#EditionVersion}-x64
 Compression=lzma2/fast
 SolidCompression=yes
 WizardStyle=modern
@@ -60,16 +66,17 @@ Filename: "{app}\COUNTER-037.exe"; Description: "Open {#EditionName}"; Flags: po
 
 [Code]
 const
-  StoreKey = 'Software\COUNTER-037\ReleaseCandidate';
+  StoreKey = 'Software\COUNTER-037\Public';
   ProductionKey = 'Software\COUNTER-037\Production';
   PrivateKey = 'Software\COUNTER-037\PersonalizedProduction';
+  LegacyCandidateKey = 'Software\COUNTER-037\ReleaseCandidate';
   Fresh = 0;
   Reconnect = 1;
   Restore = 2;
 var
   ModePage: TInputOptionWizardPage;
   DataPage, BackupPage: TInputDirWizardPage;
-  SavedDirectory, CandidateDirectory, ProductionDirectory, PrivateDirectory, DefaultDirectory: String;
+  SavedDirectory, CandidateDirectory, LegacyCandidateDirectory, ProductionDirectory, PrivateDirectory, DefaultDirectory: String;
   DataFolder: String;
   Ready, Production, NeedsRecovery, RequestedRecovery: Boolean;
 
@@ -129,28 +136,29 @@ var
   Suffix: Integer;
 begin
   RegQueryStringValue(HKCU64, StoreKey, 'DataDirectory', CandidateDirectory);
+  RegQueryStringValue(HKCU64, LegacyCandidateKey, 'DataDirectory', LegacyCandidateDirectory);
   RegQueryStringValue(HKCU64, ProductionKey, 'DataDirectory', ProductionDirectory);
   RegQueryStringValue(HKCU64, PrivateKey, 'DataDirectory', PrivateDirectory);
 #ifdef Personalized
   Production := True;
   SavedDirectory := PrivateDirectory;
 #else
-  Production := (ExpandConstant('{param:BUSINESS|}') = '1') or (ProductionDirectory <> '') or (CandidateDirectory = '');
+  Production := ExpandConstant('{param:BUSINESS|}') = '1';
   if Production then
     SavedDirectory := ProductionDirectory
   else
     SavedDirectory := CandidateDirectory;
 #endif
-  FolderBase := ExpandConstant('{localappdata}\{#EditionName}\COUNTER-037 Data');
-  if not Production then
-    FolderBase := ExpandConstant('{localappdata}\{#EditionName}\Release Candidate Data');
+  FolderBase := ExpandConstant('{localappdata}\{#EditionName}\Public Data');
+  if Production then
+    FolderBase := ExpandConstant('{localappdata}\{#EditionName}\COUNTER-037 Data');
   NeedsRecovery := (SavedDirectory <> '') and
     not FileExists(AddBackslash(SavedDirectory) + 'Store\counter.sqlite3');
   RequestedRecovery := ExpandConstant('{param:STOREMODE|}') <> '';
   DefaultDirectory := FolderBase;
   Suffix := 1;
   while DirExists(DefaultDirectory) or FileExists(DefaultDirectory) or
-      Overlap(DefaultDirectory, CandidateDirectory) or Overlap(DefaultDirectory, ProductionDirectory) or Overlap(DefaultDirectory, PrivateDirectory) do begin
+      Overlap(DefaultDirectory, CandidateDirectory) or Overlap(DefaultDirectory, LegacyCandidateDirectory) or Overlap(DefaultDirectory, ProductionDirectory) or Overlap(DefaultDirectory, PrivateDirectory) do begin
     Suffix := Suffix + 1;
     if Suffix > 100 then begin
       DefaultDirectory := '';
@@ -256,7 +264,7 @@ begin
   AppFiles := ExpandConstant('{app}');
   DataFolder := Trim(DataPage.Values[0]);
   if (DataFolder = '') or (Pos('"', DataFolder) <> 0) or
-     Overlap(AppFiles, DataFolder) or Overlap(AppFiles, CandidateDirectory) or
+     Overlap(AppFiles, DataFolder) or Overlap(AppFiles, CandidateDirectory) or Overlap(AppFiles, LegacyCandidateDirectory) or
      Overlap(AppFiles, ProductionDirectory) or Overlap(AppFiles, PrivateDirectory) then begin
     Result := 'Choose a data folder separate from the installation directory and the registered stores.';
     Exit;
@@ -268,7 +276,7 @@ begin
     Exit;
   end;
   if (ModePage.SelectedValueIndex <> Reconnect) and
-      (Overlap(DataFolder, CandidateDirectory) or Overlap(DataFolder, ProductionDirectory) or Overlap(DataFolder, PrivateDirectory) or
+      (Overlap(DataFolder, CandidateDirectory) or Overlap(DataFolder, LegacyCandidateDirectory) or Overlap(DataFolder, ProductionDirectory) or Overlap(DataFolder, PrivateDirectory) or
        FileExists(DataFolder) or not DirectoryEmpty(DataFolder)) then begin
     Result := 'Choose a separate new or empty folder for fresh or restored data.';
     Exit;

@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "editionId": "public",
+  "productName": "COUNTER-037",
+  "subtitle": "GST Billing Studio",
+  "editionLabel": "Public edition",
+  "version": "0.6.0-dev",
+  "protocolVersion": 2,
+  "markStyle": "receipt",
+  "allowProfileSetup": true,
+  "seedFixtureProfile": false,
+  "windows": {
+    "appName": "COUNTER-037",
+    "exeName": "COUNTER-037.exe",
+    "appId": "65138D51-7FE8-4B0B-B369-638530822039",
+    "aumid": "COUNTER-037.GSTBillingStudio",
+    "mutex": "COUNTER-037-Public",
+    "registryKey": "Software\\COUNTER-037\\Public",
+    "installDirName": "COUNTER-037",
+    "defaultDataFolderName": "COUNTER-037-Public",
+    "discoveryPort": 47838,
+    "discoveryMarker": "COUNTER-PUBLIC/1",
+    "nsdService": "_counterpublic._tcp.local.",
+    "qrScheme": "counterpublic",
+    "updateProduct": "counter-mobile-public",
+    "updateChannel": "public"
+  },
+  "android": {
+    "applicationId": "com.counter.mobile",
+    "versionCode": 2,
+    "appName": "COUNTER-037",
+    "databaseName": "counter-public.db",
+    "downloadSubdir": "COUNTER-037",
+    "notifyChannelId": "counter-public-downloads",
+    "discoveryPort": 47838,
+    "discoveryMarker": "COUNTER-PUBLIC/1",
+    "nsdService": "_counterpublic._tcp.",
+    "qrScheme": "counterpublic",
+    "updateProduct": "counter-mobile-public",
+    "updateChannel": "public"
+  }
+}

@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QApplication, QDateEdit, QDialog, QDialogButtonBo
                                QPlainTextEdit, QProgressBar, QScrollArea, QSplitter, QTableWidget, QTableWidgetItem,
                                QVBoxLayout, QWidget)
 
-from .document import Document, export_archived_pdf, export_pdf, write_pdf
+from .renderer import Document, export_archived_pdf, export_pdf, write_pdf
 from .domain import (ITEM_FIELDS, PARTY_FIELDS, PROFILE_FIELDS, RATES, STATES, UTGST, BillingError, calculate,
                      final_values, item_data, money, new_draft)
 from .printing import CANCELLED, NO_PRINTER, PRINTED, PRINT_ERROR

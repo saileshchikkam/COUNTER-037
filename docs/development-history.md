@@ -28,3 +28,7 @@ Native Microsoft Excel, physical printing, Windows Explorer folder display and r
 ## Maintaining this history
 
 Record meaningful changes to workflow, schema, numbering, calculations, templates and verification here. Link the implementation and evidence rather than duplicating logs. Keep working business data, test databases, backup manifests and generated documents in their local ignored locations.
+
+## Phase 05F — shared product family (0.6.0-dev)
+
+Public and private applications use shared Windows and Android source, separate manifests and branding, distinct data and protocol namespaces, and one active numbering authority per ecosystem. The private installation and financial archive remain recoverable. Public clean-source Windows and Android development builds reproduced successfully. The Windows upgrade guard prevents replacement while the private UI or worker runs; public financial recovery requires the original witness ledger. See [Phase 05F audit](audits/COUNTER-MOBILE-PHASE05F.md) and [edition architecture](edition-architecture.md). Physical acceptance and production approval remain incomplete.

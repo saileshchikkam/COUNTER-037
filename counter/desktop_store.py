@@ -2,6 +2,7 @@
 
 from contextlib import closing, contextmanager
 import ctypes
+import json
 from pathlib import Path
 import os
 import sqlite3
@@ -12,6 +13,7 @@ import winreg
 from PySide6.QtCore import QLockFile
 
 from .branding import edition_name
+from .edition import edition_id
 from .documents import Documents
 from .domain import require
 from .storage import SCHEMA, Store
@@ -20,6 +22,7 @@ from .web import open_environment
 
 
 KEY = r'Software\COUNTER-037\ReleaseCandidate'
+PUBLIC_KEY = r'Software\COUNTER-037\Public'
 PRODUCTION_KEY = r'Software\COUNTER-037\Production'
 PERSONALIZED_PRODUCTION_KEY = r'Software\COUNTER-037\PersonalizedProduction'
 VALUE = 'DataDirectory'
@@ -27,7 +30,7 @@ VALUE = 'DataDirectory'
 
 def store_key(mode):
     if mode == CANDIDATE:
-        return KEY
+        return PUBLIC_KEY if edition_id() == 'public' else KEY
     return PERSONALIZED_PRODUCTION_KEY if edition_name() else PRODUCTION_KEY
 
 
@@ -72,6 +75,22 @@ def checked_database(root, mode=CANDIDATE, *, legacy=False):
     with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
         require(read_environment(db, legacy=CANDIDATE if legacy and mode == CANDIDATE else None) == mode,
                 'The configured database belongs to a different store environment.')
+        if mode == CANDIDATE and edition_id() == 'public':
+            marked = db.execute("SELECT value FROM settings WHERE key='counter_edition'").fetchone()
+            require(marked is not None and json.loads(marked[0]) == 'public',
+                    'This database is not a registered public edition store. Choose a new public data folder.')
+            if db.execute('SELECT 1 FROM invoices LIMIT 1').fetchone():
+                witness = root / 'witness' / 'desktop-witness.sqlite3'
+                require(witness.is_file() and witness.resolve() == witness,
+                        'The public numbering ledger is missing. Use verified linked recovery before opening this store.')
+                require((witness.parent / 'witness.crt').is_file() and
+                        (witness.parent / 'witness.dpapi').is_file(),
+                        'The original desktop identity is missing. Use verified linked recovery.')
+                with closing(sqlite3.connect(witness.as_uri() + '?mode=ro', uri=True)) as ledger:
+                    require(ledger.execute("SELECT edition FROM link_edition WHERE id=1").fetchone() == ('public',),
+                            'The numbering ledger belongs to a different edition.')
+                    from .private_recovery import verified_ledger
+                    verified_ledger(ledger, db)
         require(db.execute('PRAGMA user_version').fetchone() == (SCHEMA,),
                 'This version requires a compatible database. Recover or migrate it separately.')
     return folder
@@ -105,14 +124,14 @@ def install_store(root, action, *, mode=CANDIDATE, backup=None):
     """Prepare an isolated store and switch registration only after validation."""
     validate_root(root, Path(sys.executable).parent)
     previous = configured_root(mode)
-    other_keys = (key for key in (KEY, PRODUCTION_KEY, PERSONALIZED_PRODUCTION_KEY) if key != store_key(mode))
+    other_keys = (key for key in (KEY, PUBLIC_KEY, PRODUCTION_KEY, PERSONALIZED_PRODUCTION_KEY) if key != store_key(mode))
     other_roots = (registered_root(key) for key in other_keys)
     for protected in (*other_roots, previous if root != previous else None):
         require(protected is None or (root != protected and root not in protected.parents
                                       and protected not in root.parents),
                 'Choose a folder separate from the registered data locations.')
     if action == 'reconnect':
-        prepare_upgrade(root, mode, legacy=mode == CANDIDATE and root == previous)
+        prepare_upgrade(root, mode, legacy=mode == CANDIDATE and root == previous and edition_id() != 'public')
     else:
         require(root != previous, 'Choose a new folder for a fresh or restored store.')
         require(not root.exists() or (root.is_dir() and not any(root.iterdir())),
@@ -126,6 +145,12 @@ def install_store(root, action, *, mode=CANDIDATE, backup=None):
             with closing(sqlite3.connect(uri, uri=True)) as copy:
                 require(read_environment(copy) == mode,
                         'Choose a verified backup from this store environment.')
+                if mode == CANDIDATE and edition_id() == 'public':
+                    marked = copy.execute("SELECT value FROM settings WHERE key='counter_edition'").fetchone()
+                    require(marked is not None and json.loads(marked[0]) == 'public',
+                            'Choose a verified public edition backup.')
+                    require(not copy.execute('SELECT 1 FROM invoices LIMIT 1').fetchone(),
+                            'A billing-only backup cannot restore public invoice numbering. Use verified linked recovery.')
         root.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(prefix='.counter-install-', dir=root.parent) as temporary:
             staging = Path(temporary) / 'Data'
@@ -133,6 +158,8 @@ def install_store(root, action, *, mode=CANDIDATE, backup=None):
             with closing(open_environment(folder, mode, create=True)) as store:
                 if action == 'restore':
                     store.restore(source, Documents(staging).folder('Recovery Copies', create=True))
+                if mode == CANDIDATE and edition_id() == 'public':
+                    store.set_setting('counter_edition', 'public')
             Documents(staging).ensure()
             checked_database(staging, mode)
             root.mkdir(exist_ok=True)

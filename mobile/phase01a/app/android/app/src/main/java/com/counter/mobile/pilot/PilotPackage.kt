@@ -1,0 +1,448 @@
+package com.counter.mobile.pilot
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.os.SystemClock
+import com.facebook.react.ReactPackage
+import com.facebook.react.bridge.BaseActivityEventListener
+import com.facebook.react.common.LifecycleState
+import com.facebook.react.bridge.LifecycleEventListener
+import com.facebook.react.bridge.NativeModule
+import com.facebook.react.bridge.Promise
+import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.bridge.ReactContextBaseJavaModule
+import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.uimanager.ViewManager
+import com.google.zxing.integration.android.IntentIntegrator
+import java.io.IOException
+
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+class PilotPackage : ReactPackage {
+    override fun createNativeModules(context: ReactApplicationContext): List<NativeModule> =
+        listOf(PilotModule(context))
+
+    override fun createViewManagers(context: ReactApplicationContext): List<ViewManager<*, *>> =
+        emptyList()
+}
+
+class PilotModule(private val context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
+    private val worker = Executors.newSingleThreadExecutor()
+    private val updatesWorker = Executors.newSingleThreadExecutor()
+    private val wakeWorker = Executors.newSingleThreadExecutor()
+    private val waiting = AtomicBoolean()
+    private val updates = PilotUpdates(context)
+    private val updateBusy = AtomicBoolean()
+    private val busy = AtomicBoolean()
+    private val ledger by lazy { PilotLedger(context) }
+    private val link by lazy { PilotLink(context, ledger) }
+    @Volatile private var connected = false
+    private val nextRetry = AtomicLong()
+    private var retryDelay = 5_000L
+    private val connectivity = context.getSystemService(ConnectivityManager::class.java)
+    private var watchingNetwork = false
+    private fun networkChanged() {
+        nextRetry.set(0)
+        if (context.lifecycleState == LifecycleState.RESUMED)
+            context.getJSModule(com.facebook.react.modules.core.DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                .emit("CounterNetworkChanged", null)
+    }
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) = networkChanged()
+        override fun onLost(network: Network) = networkChanged()
+        override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) = networkChanged()
+    }
+
+    @ReactMethod fun addListener(eventName: String) {}
+    @ReactMethod fun removeListeners(count: Int) {}
+
+    private fun watchNetwork() {
+        if (watchingNetwork) return
+        watchingNetwork = runCatching {
+            connectivity.registerDefaultNetworkCallback(networkCallback)
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun stopWatchingNetwork() {
+        if (!watchingNetwork) return
+        runCatching { connectivity.unregisterNetworkCallback(networkCallback) }
+        watchingNetwork = false
+    }
+    private var scan: Promise? = null
+    private var scanCompleted = false
+    private var scannedCode: String? = null
+
+    private val camera = object : BaseActivityEventListener() {
+        override fun onActivityResult(activity: Activity, requestCode: Int, resultCode: Int, data: Intent?) {
+            val outcome = IntentIntegrator.parseActivityResult(requestCode, resultCode, data) ?: return
+            scanCompleted = true
+            scannedCode = outcome.contents
+            if (context.lifecycleState == LifecycleState.RESUMED) deliverScan()
+        }
+    }
+
+    init {
+        context.addActivityEventListener(camera)
+        context.addLifecycleEventListener(object : LifecycleEventListener {
+            override fun onHostResume() {
+                nextRetry.set(0)
+                watchNetwork()
+                deliverScan()
+            }
+            override fun onHostPause() = stopWatchingNetwork()
+            override fun onHostDestroy() = stopWatchingNetwork()
+        })
+        if (context.lifecycleState == LifecycleState.RESUMED) watchNetwork()
+    }
+
+    private fun deliverScan() {
+        if (!scanCompleted) return
+        val pending = scan
+        val code = scannedCode
+        scan = null
+        scanCompleted = false
+        scannedCode = null
+        pending?.resolve(code)
+    }
+
+    override fun getName(): String = "CounterPilot"
+
+    override fun getConstants(): Map<String, Any> = mapOf(
+        "appVersion" to BuildConfig.VERSION_NAME,
+        "versionCode" to BuildConfig.VERSION_CODE,
+        "editionId" to BuildConfig.EDITION_ID,
+        "brandName" to BuildConfig.BRAND_NAME,
+        "editionLabel" to BuildConfig.EDITION_LABEL,
+        "qrScheme" to BuildConfig.QR_SCHEME,
+        "allowStandaloneProfile" to BuildConfig.ALLOW_STANDALONE_PROFILE,
+    )
+
+    @ReactMethod
+    fun scanQr(promise: Promise) {
+        val activity = context.currentActivity
+        if (activity == null || scan != null) {
+            promise.reject("COUNTER_PILOT", "The scanner is unavailable.")
+            return
+        }
+        activity.runOnUiThread {
+            scan = promise
+            IntentIntegrator(activity).setDesiredBarcodeFormats(IntentIntegrator.QR_CODE)
+                .setPrompt("Scan the QR code shown on the trusted laptop")
+                .setBeepEnabled(false).setBarcodeImageEnabled(false).initiateScan()
+        }
+    }
+
+    @ReactMethod
+    fun pair(data: String, promise: Promise) = run(promise) {
+        link.pair(data)
+        synchronize("", reportFailure = true)
+    }
+
+    @ReactMethod
+    fun sync(address: String, promise: Promise) = run(promise) {
+        if (address.isNotBlank() || SystemClock.elapsedRealtime() >= nextRetry.get())
+            synchronize(address, reportFailure = address.isNotBlank())
+    }
+
+    @ReactMethod
+    fun syncNow(promise: Promise) = run(promise) {
+        synchronize("", reportFailure = true)
+    }
+
+    @ReactMethod
+    fun handover(target: String, promise: Promise) = run(promise) {
+        ledger.requestHandover(target)
+        if (target.isNotEmpty()) synchronize("", reportFailure = true)
+    }
+
+    @ReactMethod
+    fun waitForChange(promise: Promise) {
+        if (!waiting.compareAndSet(false,true)) { promise.resolve(false); return }
+        worker.execute {
+            val enrollment = runCatching { ledger.enrollment()?.takeIf { it.ready } }.getOrNull()
+            if (enrollment == null || !connected || context.lifecycleState != LifecycleState.RESUMED) {
+                waiting.set(false); promise.resolve(false); return@execute
+            }
+            wakeWorker.execute {
+                try { promise.resolve(link.waitForChange(enrollment)) }
+                catch (_: Exception) { promise.resolve(false) }
+                finally { waiting.set(false) }
+            }
+        }
+    }
+
+    @ReactMethod
+    fun syncAfterCommit(promise: Promise) = run(promise) {
+        if (ledger.enrollment()?.ready == true) synchronize("")
+    }
+
+    @ReactMethod
+    fun issue(promise: Promise) = run(promise) {
+        ledger.issueLocal()
+    }
+
+    @ReactMethod
+    fun nextDraft(promise: Promise) = run(promise) {
+        ledger.clearLocal()
+    }
+
+    @ReactMethod
+    fun catalog(kind: String, raw: String, id: String?, revision: String?, archive: String?, promise: Promise) = run(promise) {
+        ledger.queueCatalog(kind, raw, id, revision, archive?.toBooleanStrict())
+    }
+
+    @ReactMethod
+    fun newBill(promise: Promise) = run(promise) { ledger.freshBill() }
+
+    @ReactMethod
+    fun saveBill(data: String, promise: Promise) {
+        worker.execute {
+            try { ledger.saveBill(data); promise.resolve(null) }
+            catch (error: Exception) { promise.reject("COUNTER_DRAFT", "The draft could not be saved.") }
+        }
+    }
+
+    @ReactMethod
+    fun previewBill(data: String, promise: Promise) {
+        worker.execute {
+            try {
+                val bill = ledger.previewBill(org.json.JSONObject(data))
+                promise.resolve(org.json.JSONObject().put("result", bill.result).put("words", bill.words).toString())
+            } catch (error: Exception) { promise.reject("COUNTER_BILL", error.message ?: "Check the invoice fields.") }
+        }
+    }
+
+    @ReactMethod
+    fun issueBill(data: String, promise: Promise) = run(promise) {
+        ledger.saveBill(data)
+        val committed = ledger.issueBill(org.json.JSONObject(data), "phone")
+        // A document error must leave the committed invoice visible and retryable.
+        runCatching { Originals(context).local(committed, ledger) }
+    }
+
+    @ReactMethod
+    fun activateStandalone(promise: Promise) = run(promise) {
+        ledger.activateStandalone()
+    }
+
+    @ReactMethod
+    fun saveProfile(data: String, promise: Promise) = run(promise) {
+        ledger.saveStandaloneProfile(data)
+    }
+
+    @ReactMethod
+    fun setReadableCustomerNames(enabled: Boolean, promise: Promise) = run(promise) {
+        ledger.setReadableCustomerNames(enabled)
+    }
+
+    @ReactMethod
+    fun systemBars(dark: Boolean) {
+        val activity=context.currentActivity ?: return
+        activity.runOnUiThread {
+            activity.window.isNavigationBarContrastEnforced=false
+            androidx.core.view.WindowCompat.getInsetsController(activity.window,activity.window.decorView)
+                .isAppearanceLightNavigationBars=!dark
+        }
+    }
+
+    @ReactMethod
+    fun appearance(mode: String, promise: Promise) = run(promise) { ledger.saveAppearance(mode) }
+
+    @ReactMethod
+    fun saveNumbering(data: String, promise: Promise) = run(promise) {
+        ledger.saveNumbering(data)
+        if (ledger.enrollment()?.ready == true) synchronize("")
+    }
+
+    @ReactMethod
+    fun catalogRecord(kind: String, id: String, promise: Promise) {
+        worker.execute {
+            try { promise.resolve(ledger.catalogRecord(kind,id)) }
+            catch (failure: Exception) { promise.reject("COUNTER_QUERY", "The library record could not be loaded.") }
+        }
+    }
+
+    @ReactMethod
+    fun page(kind: String, query: String, offset: Int, year: Int, month: String?, promise: Promise) {
+        worker.execute {
+            try { promise.resolve(ledger.page(kind, query, offset, year.takeIf { it > 0 }, month).toString()) }
+            catch (failure: Exception) { promise.reject("COUNTER_QUERY", "The library page could not be loaded.") }
+        }
+    }
+
+    @ReactMethod
+    fun pickDate(value: String, promise: Promise) {
+        val activity = context.currentActivity ?: run {
+            promise.reject("COUNTER_DATE", "Open Billing Studio to choose a date.")
+            return
+        }
+        activity.runOnUiThread {
+            val date = runCatching { java.time.LocalDate.parse(value) }.getOrElse { java.time.LocalDate.now(india) }
+            val dialog = android.app.DatePickerDialog(activity, { _, year, month, day ->
+                promise.resolve(java.time.LocalDate.of(year,month+1,day).toString())
+            }, date.year, date.monthValue-1, date.dayOfMonth)
+            dialog.setOnCancelListener { promise.resolve(null) }
+            dialog.show()
+        }
+    }
+
+    @ReactMethod
+    fun updateConfigured(promise: Promise) {
+        promise.resolve(updates.configured())
+    }
+
+    @ReactMethod
+    fun pdfThumbnail(id: String, promise: Promise) {
+        worker.execute {
+            try {
+                val originals = Originals(context)
+                val receipt = ledger.documentReceipt(id)
+                val file = originals.verified(id) ?: if (connected && receipt.optString("originalSource") != "android-v1") {
+                    link.fetchOriginal(id).let { (data, digest) -> originals.save(id,data,digest) }
+                } else null
+                if (file == null) { promise.resolve(null); return@execute }
+                promise.resolve(originals.thumbnail(file).toString())
+            } catch (_: Exception) { promise.resolve(null) }
+        }
+    }
+
+    @ReactMethod
+    fun updateCheck(access: String, download: Boolean, promise: Promise) {
+        if (!updateBusy.compareAndSet(false, true)) {
+            promise.reject("COUNTER_UPDATE", "An update check is already running.")
+            return
+        }
+        updatesWorker.execute {
+            try { promise.resolve(updates.check(access, download).toString()) }
+            catch (failure: IllegalStateException) { promise.reject("COUNTER_UPDATE", failure.message ?: "Update verification failed.") }
+            catch (_: Exception) { promise.reject("COUNTER_UPDATE", "Could not verify the update. Check your connection and retry.") }
+            finally { updateBusy.set(false) }
+        }
+    }
+
+    @ReactMethod
+    fun updateProgress(promise: Promise) { promise.resolve(updates.progress.toDouble()) }
+
+    @ReactMethod
+    fun updateInstall(promise: Promise) = run(promise) {
+        check(!updateBusy.get()) { "Wait for the update download to finish." }
+        val activity = context.currentActivity ?: error("Open " + BuildConfig.BRAND_NAME + " to install.")
+        link.sync(updateRecovery = true)
+        ledger.requireUpdateRecovery()
+        updates.install(activity)
+    }
+
+    @ReactMethod
+    fun diagnostics(promise: Promise) {
+        worker.execute {
+            try {
+                val state = ledger.status()
+                promise.resolve(org.json.JSONObject().put("version", BuildConfig.VERSION_NAME)
+                    .put("os", "Android").put("apiLevel", android.os.Build.VERSION.SDK_INT)
+                    .put("schema", 3).put("protocol", 2).put("connected", connected)
+                    .put("paired", state.optBoolean("paired")).put("pending", state.optLong("pending"))
+                    .put("catalogPending", state.optInt("catalogPending")).toString(2))
+            } catch (_: Exception) { promise.reject("COUNTER_DIAGNOSTICS", "The diagnostic report could not be prepared.") }
+        }
+    }
+
+    @ReactMethod
+    fun status(promise: Promise) = run(promise) {}
+
+    @Volatile private var lastDownload: DownloadedPdf? = null
+
+    @ReactMethod
+    fun downloadPermissionNeeded(promise: Promise) {
+        val prefs=context.getSharedPreferences("download-notifications",Context.MODE_PRIVATE)
+        val needs=context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED &&
+            !prefs.getBoolean("asked",false)
+        if(needs) prefs.edit().putBoolean("asked",true).apply()
+        promise.resolve(needs)
+    }
+
+    @ReactMethod
+    fun notifyLastDownload(promise: Promise) {
+        try { lastDownload?.let{Originals(context).notifyDownload(it)};promise.resolve(null) }
+        catch (_:Exception) {promise.resolve(null)}
+    }
+
+    @ReactMethod
+    fun downloadedPdf(share:Boolean,promise:Promise) = run(promise) {
+        val activity=context.currentActivity ?: error("Open " + BuildConfig.BRAND_NAME + " to continue.")
+        Originals(context).openDownload(activity,checkNotNull(lastDownload){"Download the original PDF first."},share)
+    }
+
+    @ReactMethod
+    fun pdf(id: String, action: String, promise: Promise) = run(promise, {lastDownload?.takeIf { action=="download" && it.id==id }?.json()}) {
+        val activity = context.currentActivity ?: error("Open " + BuildConfig.BRAND_NAME + " to continue.")
+        val originals = Originals(context)
+        val receipt = ledger.documentReceipt(id)
+        val file = if (receipt.optString("originalSource") == "android-v1") originals.local(receipt, ledger)
+        else originals.verified(id) ?: link.fetchOriginal(id).let { (data, digest) -> originals.save(id, data, digest) }
+        val appearance = ledger.status().optString("appearance")
+        val dark = appearance == "dark" || (appearance == "system" &&
+            context.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES)
+        if(action=="download")lastDownload=null
+        val downloaded=originals.action(activity, id, file, action, receipt, ledger.readableCustomerNames(), dark)
+        if(downloaded!=null) {
+            lastDownload=downloaded
+            runCatching { originals.notifyDownload(downloaded) }
+        }
+    }
+
+    private fun synchronize(address: String, reportFailure: Boolean = false) {
+        connected = false
+        try {
+            link.sync(address)
+            connected = true
+        } catch (rejected: WitnessRejected) {
+            throw rejected
+        } catch (issue: DesktopLinkIssue) {
+            throw issue
+        } catch (unavailable: IOException) {
+            if (reportFailure) throw DesktopLinkIssue("Could not reach the paired desktop. Open Desktop Link on Windows and check that both devices are on the same local network.")
+        } finally {
+            retryDelay = if (connected) 5_000L else (retryDelay * 2).coerceAtMost(30_000L)
+            nextRetry.set(if (connected) 0 else SystemClock.elapsedRealtime() + retryDelay)
+        }
+    }
+
+    private fun run(promise: Promise, download: (() -> org.json.JSONObject?)? = null, action: () -> Unit) {
+        if (!busy.compareAndSet(false, true)) {
+            promise.reject("COUNTER_BUSY", "A device operation is already running.")
+            return
+        }
+        worker.execute {
+            try {
+                check(context.lifecycleState == LifecycleState.RESUMED) { "Reopen " + BuildConfig.BRAND_NAME + " to continue." }
+                action()
+                val result=ledger.status().put("connected",connected).put("appVersion", BuildConfig.VERSION_NAME)
+                download?.invoke()?.let{result.put("download",it)}
+                promise.resolve(result.toString())
+            } catch (failure: IllegalArgumentException) {
+                promise.reject("COUNTER_PILOT", failure.message ?: "Invalid pilot request.")
+            } catch (failure: IllegalStateException) {
+                promise.reject("COUNTER_PILOT", failure.message ?: "Authority needs attention.")
+            } catch (failure: WitnessRejected) {
+                promise.reject("COUNTER_PILOT", failure.message)
+            } catch (issue: DesktopLinkIssue) {
+                promise.reject("COUNTER_CONNECTION", issue.message)
+            } catch (failure: SecurityException) {
+                promise.reject("COUNTER_CONNECTION", "Check Local network and Camera permissions for " + BuildConfig.BRAND_NAME + " in Android Settings.")
+            } catch (_: Exception) {
+                promise.reject("COUNTER_PILOT", "The operation did not complete. Check the connection.")
+            } finally {
+                busy.set(false)
+            }
+        }
+    }
+}

@@ -1,0 +1,179 @@
+apply plugin: "com.android.application"
+apply plugin: "org.jetbrains.kotlin.android"
+apply plugin: "com.facebook.react"
+
+react {
+    autolinkLibrariesWithApp()
+}
+
+def privateBrand = providers.gradleProperty("privateBrand").orElse("Private Edition").get()
+
+android {
+    namespace "com.counter.mobile.pilot"
+    compileSdk rootProject.ext.compileSdkVersion
+    buildToolsVersion rootProject.ext.buildToolsVersion
+    ndkVersion rootProject.ext.ndkVersion
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    defaultConfig {
+        minSdkVersion 34
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        testInstrumentationRunner 'com.counter.mobile.pilot.InvoicePdfProbe'
+        versionName "0.6.0-dev"
+    }
+
+    flavorDimensions "edition"
+    productFlavors {
+        publicEdition {
+            dimension "edition"
+            applicationId "com.counter.mobile"
+            versionCode 2
+            versionName "0.6.0-dev"
+            resValue "string", "app_name", "COUNTER-037"
+            buildConfigField "String", "EDITION_ID", '"public"'
+            buildConfigField "String", "BRAND_NAME", '"COUNTER-037"'
+            buildConfigField "String", "EDITION_LABEL", '"Public edition"'
+            buildConfigField "String", "DB_NAME", '"counter-public.db"'
+            buildConfigField "String", "DOWNLOAD_SUBDIR", '"COUNTER-037"'
+            buildConfigField "String", "NOTIFY_CHANNEL_ID", '"counter-public-downloads"'
+            buildConfigField "String", "NOTIFY_CHANNEL_NAME", '"COUNTER-037 downloads"'
+            buildConfigField "String", "QR_SCHEME", '"counterpublic"'
+            buildConfigField "String", "NSD_SERVICE", '"_counterpublic._tcp."'
+            buildConfigField "String", "NSD_PREFIX", '"COUNTER-037 "'
+            buildConfigField "int", "DISCOVERY_PORT", "47838"
+            buildConfigField "String", "DISCOVERY_MARKER", '"COUNTER-PUBLIC/1"'
+            buildConfigField "String", "UPDATE_PRODUCT", '"counter-mobile-public"'
+            buildConfigField "String", "UPDATE_CHANNEL", '"public"'
+            buildConfigField "String", "UPDATE_CONFIG_ASSET", '"public-update.json"'
+            buildConfigField "String", "INVOICE_FONT_REGULAR", '"invoice-fonts/DejaVuSans-Regular.ttf"'
+            buildConfigField "String", "INVOICE_FONT_BOLD", '"invoice-fonts/DejaVuSans-Bold.ttf"'
+            buildConfigField "boolean", "ALLOW_STANDALONE_PROFILE", "true"
+        }
+        privateEdition {
+            dimension "edition"
+            applicationId "com.counter.mobile.pilot"
+            versionCode 14
+            versionName "0.6.0-dev"
+            resValue "string", "app_name", privateBrand
+            buildConfigField "String", "EDITION_ID", '"private"'
+            buildConfigField "String", "BRAND_NAME", "\"${privateBrand.replace('\\', '\\\\').replace('"', '\\"')}\""
+            buildConfigField "String", "EDITION_LABEL", '"Private edition"'
+            buildConfigField "String", "DB_NAME", '"counter-synthetic-pilot.db"'
+            buildConfigField "String", "DOWNLOAD_SUBDIR", '"COUNTER"'
+            buildConfigField "String", "NOTIFY_CHANNEL_ID", '"counter-downloads"'
+            buildConfigField "String", "NOTIFY_CHANNEL_NAME", '"Invoice downloads"'
+            buildConfigField "String", "QR_SCHEME", '"counterpilot"'
+            buildConfigField "String", "NSD_SERVICE", '"_counterpilot._tcp."'
+            buildConfigField "String", "NSD_PREFIX", '"COUNTER Mobile "'
+            buildConfigField "int", "DISCOVERY_PORT", "47837"
+            buildConfigField "String", "DISCOVERY_MARKER", '"COUNTER-DESKTOP/1"'
+            buildConfigField "String", "UPDATE_PRODUCT", '"counter-mobile-private"'
+            buildConfigField "String", "UPDATE_CHANNEL", '"private-pilot"'
+            buildConfigField "String", "UPDATE_CONFIG_ASSET", '"private-update.json"'
+            buildConfigField "String", "INVOICE_FONT_REGULAR", '"invoice-fonts/LiberationSans-Regular.ttf"'
+            buildConfigField "String", "INVOICE_FONT_BOLD", '"invoice-fonts/LiberationSans-Bold.ttf"'
+            buildConfigField "boolean", "ALLOW_STANDALONE_PROFILE", "false"
+        }
+    }
+
+    sourceSets {
+        main.assets.srcDir layout.buildDirectory.get().dir("generated/pilotFonts").asFile
+        main.java.srcDir "../../../../phase00b/android/src/main/java"
+        main.java.exclude "**/link/CounterLinkModule.java", "**/link/CounterLinkPackage.java",
+            "**/link/PairedDesktop.java", "**/link/PhoneTls.java"
+
+        publicEdition.res.srcDir "src/public/res"
+        publicEdition.assets.srcDir "src/public/assets"
+        publicEdition.assets.srcDir layout.buildDirectory.get().dir("generated/publicAssets").asFile
+
+        def documentAssets = providers.gradleProperty("pilotDocumentAssets").orNull
+        if (documentAssets != null) {
+            privateEdition.assets.srcDir documentAssets
+        }
+        def testFixtures = providers.gradleProperty("pilotPdfFixtures").orNull
+        if (testFixtures != null) {
+            androidTest.assets.srcDir testFixtures
+        }
+        def updateAssets = providers.gradleProperty("pilotUpdateAssets").orNull
+        if (updateAssets != null) {
+            privateEdition.assets.srcDir updateAssets
+        }
+        def artwork = providers.gradleProperty("pilotArtwork").orNull
+        if (artwork != null) {
+            privateEdition.res.srcDir artwork
+        } else {
+            // Allow clean-checkout private Kotlin compilation without external private artwork.
+            privateEdition.res.srcDir "src/public/res"
+        }
+    }
+
+    testBuildType 'release'
+
+    signingConfigs {
+        pilot {
+            def key = providers.gradleProperty("pilotSigningStore").orNull
+            if (key != null) {
+                storeFile file(key)
+                storePassword System.getenv("COUNTER_PILOT_STORE_PASSWORD")
+                keyAlias "counter-mobile-pilot"
+                keyPassword System.getenv("COUNTER_PILOT_STORE_PASSWORD")
+            }
+        }
+        publicRelease {
+            def key = providers.gradleProperty("publicSigningStore").orNull
+            if (key != null) {
+                storeFile file(key)
+                storePassword System.getenv("COUNTER_PUBLIC_STORE_PASSWORD")
+                keyAlias "counter-mobile-public"
+                keyPassword System.getenv("COUNTER_PUBLIC_STORE_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+
+    productFlavors.publicEdition.signingConfig = providers.gradleProperty("publicSigningStore").isPresent() ?
+        signingConfigs.publicRelease : signingConfigs.debug
+    if (providers.gradleProperty("pilotSigningStore").isPresent()) {
+        productFlavors.privateEdition.signingConfig = signingConfigs.pilot
+    }
+}
+
+dependencies {
+    implementation("com.facebook.react:react-android")
+    implementation("com.facebook.react:hermes-android")
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+}
+
+tasks.register("copyPilotFonts", Copy) {
+    from(rootProject.file("../../../../web/fonts"))
+    into(layout.buildDirectory.dir("generated/pilotFonts/fonts"))
+    include "google-sans-flex-*.ttf", "GoogleSansFlex-*.txt"
+}
+
+tasks.register("copyPublicInvoiceFonts", Copy) {
+    from(rootProject.file("../../../../counter/assets")) {
+        include "DejaVuSans.ttf"
+        rename "DejaVuSans.ttf", "DejaVuSans-Regular.ttf"
+    }
+    from(rootProject.file("../../../../counter/assets")) {
+        include "DejaVuSans-Bold.ttf"
+        rename "DejaVuSans-Bold.ttf", "DejaVuSans-Bold.ttf"
+    }
+    from(rootProject.file("../../../../counter/assets")) {
+        include "LICENSE_DEJAVU"
+    }
+    into(layout.buildDirectory.dir("generated/publicAssets/invoice-fonts"))
+}
+
+tasks.named("preBuild").configure {
+    dependsOn("copyPilotFonts")
+    dependsOn("copyPublicInvoiceFonts")
+}

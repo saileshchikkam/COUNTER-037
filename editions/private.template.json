@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "editionId": "private",
+  "productName": "YOUR BUSINESS NAME",
+  "subtitle": "GST Billing Studio",
+  "editionLabel": "Private edition",
+  "version": "0.6.0-dev",
+  "protocolVersion": 2,
+  "markStyle": "monochrome",
+  "allowProfileSetup": true,
+  "seedFixtureProfile": true,
+  "windows": {
+    "appName": "YOUR BUSINESS NAME",
+    "exeName": "COUNTER-Mobile-Private.exe",
+    "appId": "78AAB6A0-CF3D-472B-AB11-006A92C03703",
+    "aumid": "COUNTER-037.Personalized",
+    "mutex": "COUNTER-037-Private",
+    "registryKey": "Software\\COUNTER-037\\Private",
+    "installDirName": "COUNTER-Private",
+    "defaultDataFolderName": "counter-phase02-private-pilot",
+    "discoveryPort": 47837,
+    "discoveryMarker": "COUNTER-DESKTOP/1",
+    "nsdService": "_counterpilot._tcp.local.",
+    "qrScheme": "counterpilot",
+    "updateProduct": "counter-mobile-private",
+    "updateChannel": "private-pilot"
+  },
+  "android": {
+    "applicationId": "com.counter.mobile.pilot",
+    "versionCode": 14,
+    "appName": "COUNTER Mobile Pilot",
+    "databaseName": "counter-synthetic-pilot.db",
+    "downloadSubdir": "COUNTER",
+    "notifyChannelId": "counter-downloads",
+    "discoveryPort": 47837,
+    "discoveryMarker": "COUNTER-DESKTOP/1",
+    "nsdService": "_counterpilot._tcp.",
+    "qrScheme": "counterpilot",
+    "updateProduct": "counter-mobile-private",
+    "updateChannel": "private-pilot"
+  }
+}

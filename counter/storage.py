@@ -424,32 +424,37 @@ class Store:
                                       (year, series, config['initial'])).fetchone()[0]
                 require(ordinal <= MAX_ORDINAL, 'This invoice series is full for the financial year.')
                 number = identifier(series, year, ordinal, config)
-            stamp = now()
-            created = self.db.execute('SELECT at FROM audit WHERE event=\'draft.created\' AND subject=? ORDER BY id LIMIT 1',
-                                      (key,)).fetchone()
-            totals = result['totals']
-            self.db.execute('''INSERT INTO invoices (id,number,year,issue_date,created,finalized,
-                            calculation_version,template_version,business,party,supply,gross,taxable,tax,cgst,sgst,igst,display_number)
-                            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
-                            (key, number, year, draft['date'], created[0] if created else stamp,
-                             stamp, VERSION, PRODUCTION_TEMPLATE if production else TEMPLATE, encode(profile), encode(draft['party']), draft['supply'],
-                             *(totals[name] for name in ('gross', 'taxable', 'tax', 'cgst', 'sgst', 'igst')), label))
-            self.db.executemany('INSERT INTO invoice_items VALUES(?,?,?,?)',
-                                [(key, i, encode(item), result['lines'][i]) for i, item in enumerate(draft['items'])])
-            self.db.executemany('INSERT INTO invoice_tax VALUES(?,?,?,?,?,?,?,?)',
-                                [(key, *(group[n] for n in ('rate', 'gross', 'taxable', 'tax', 'cgst', 'sgst', 'igst')))
-                                 for group in result['groups']])
-            self.db.execute('INSERT INTO documents VALUES(?,\'pending\',NULL,NULL,?)', (key, stamp))
-            if draft.get('correction_of'):
-                self.db.execute('INSERT INTO invoice_corrections VALUES(?,?)', (key, draft['correction_of']))
-                self.audit('invoice.test-correction-issued', key)
-            self.db.execute('DELETE FROM drafts WHERE id=?', (key,))
-            if self.setting('active_draft') == key:
-                self.set_setting('active_draft', None)
-            self.set_setting('active_invoice', key)
-            self.audit('invoice.issued', key)
-            remember(self, draft, stamp)
+            self.write_issued(draft, profile, result, year, number, label, now(),
+                              PRODUCTION_TEMPLATE if production else TEMPLATE)
         return self.invoice(key)
+
+    def write_issued(self, draft, profile, result, year, number, label, stamp, template):
+        key = draft['id']
+        created = self.db.execute('SELECT at FROM audit WHERE event=\'draft.created\' AND subject=? ORDER BY id LIMIT 1',
+                                  (key,)).fetchone()
+        totals = result['totals']
+        self.db.execute('''INSERT INTO invoices (id,number,year,issue_date,created,finalized,
+                        calculation_version,template_version,business,party,supply,gross,taxable,tax,cgst,sgst,igst,display_number)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                        (key, number, year, draft['date'], created[0] if created else stamp,
+                         stamp, VERSION, template, encode(profile), encode(draft['party']), draft['supply'],
+                         *(totals[name] for name in ('gross', 'taxable', 'tax', 'cgst', 'sgst', 'igst')), label))
+        self.db.executemany('INSERT INTO invoice_items VALUES(?,?,?,?)',
+                            [(key, i, encode(item), result['lines'][i]) for i, item in enumerate(draft['items'])])
+        self.db.executemany('INSERT INTO invoice_tax VALUES(?,?,?,?,?,?,?,?)',
+                            [(key, *(group[n] for n in ('rate', 'gross', 'taxable', 'tax', 'cgst', 'sgst', 'igst')))
+                             for group in result['groups']])
+        self.db.execute('INSERT INTO documents VALUES(?,\'pending\',NULL,NULL,?)', (key, stamp))
+        if draft.get('correction_of'):
+            self.db.execute('INSERT INTO invoice_corrections VALUES(?,?)', (key, draft['correction_of']))
+            self.audit('invoice.test-correction-issued', key)
+        self.db.execute('DELETE FROM drafts WHERE id=?', (key,))
+        if self.setting('active_draft') == key:
+            self.set_setting('active_draft', None)
+        self.set_setting('active_invoice', key)
+        self.audit('invoice.issued', key)
+        remember(self, draft, stamp)
+
 
     def invoice(self, key):
         row = self.db.execute('SELECT * FROM invoices WHERE id=?', (key,)).fetchone()
@@ -484,7 +489,7 @@ class Store:
                 'The archived PDF failed its checksum. Restore a verified backup before opening it.')
         return path
 
-    def archive(self, invoice, generate):
+    def archive(self, invoice, generate, *, expected_checksum=None):
         key = invoice['id']
         current = self.invoice(key)
         existing = self.archived_document(current)
@@ -506,6 +511,8 @@ class Store:
             generate(temporary)
             require(temporary.is_file() and temporary.stat().st_size > 100, 'PDF generation produced an empty document.')
             checksum = file_hash(temporary)
+            require(expected_checksum is None or checksum == expected_checksum,
+                    'The original PDF does not match its signed checksum.')
             # Commit the expected bytes before publishing the file so an interruption is recoverable.
             with self.transaction():
                 if target.exists():
@@ -535,7 +542,7 @@ class Store:
                         (relative.as_posix(), checksum, now(), key))
         self.audit('pdf.archived', key)
 
-    def backup(self, directory, *, missing_from=None):
+    def backup(self, directory, *, missing_from=None, record=True):
         destination = Path(directory).resolve()
         key = datetime.now().strftime('COUNTER-037-%Y%m%d-%H%M%S-') + uuid4().hex[:6]
         target = destination / key
@@ -564,8 +571,9 @@ class Store:
         except BaseException:
             shutil.rmtree(staging, ignore_errors=True)
             raise
-        self.db.execute('INSERT INTO backup_history VALUES(?,?,?)', (key, str(target), now()))
-        self.audit('backup.created', key)
+        if record:
+            self.db.execute('INSERT INTO backup_history VALUES(?,?,?)', (key, str(target), now()))
+            self.audit('backup.created', key)
         return target
 
     @staticmethod

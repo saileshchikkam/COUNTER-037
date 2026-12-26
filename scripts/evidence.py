@@ -14,7 +14,7 @@ from PySide6.QtCore import QSize
 from PySide6.QtPdf import QPdfDocument
 from PySide6.QtWidgets import QApplication
 
-from counter.document import Document, export_pdf
+from counter.renderer import Document, export_pdf
 from counter.storage import Store
 from counter.studio import Studio
 from test_studio import sample

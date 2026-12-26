@@ -72,3 +72,7 @@ Keep the application data folder and backup destinations separate when replacing
 ## Evidence and release checks
 
 Use targeted tests while developing and the applicable regression suite for release acceptance. Verify archive bytes and PDF readability for invoice work. Verify workbook structure, typed cells, full export scope and totals for export work. Browser checks use synthetic records. `scripts/v06_evidence.py` creates reproducible samples in an owner-selected ignored folder. With the Python runtime and private overlay set up, `python scripts/v07a_workload.py` reconciles the V0.7A synthetic year using a temporary directory. See the [V0.7A audit](audits/V0.7A-RELIABILITY-AUDIT.md), [V0.6 audit](audits/V0.6-ACCEPTANCE-AUDIT.md) and [development history](development-history.md).
+
+## Phase 05F — shared product family (0.6.0-dev)
+
+Public and private applications use shared Windows and Android source, separate manifests and branding, distinct data and protocol namespaces, and one active numbering authority per ecosystem. The private installation and financial archive remain recoverable. Public clean-source Windows and Android development builds reproduced successfully. The Windows upgrade guard prevents replacement while the private UI or worker runs; public financial recovery requires the original witness ledger. See [Phase 05F audit](audits/COUNTER-MOBILE-PHASE05F.md) and [edition architecture](edition-architecture.md). Physical acceptance and production approval remain incomplete.

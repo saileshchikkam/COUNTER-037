@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { createRoot } from 'react-dom/client';
-import { api, download, emptyEntry, errorMessage, isDesktop, isIssued, isProduction, money, openPrintable, useDraft } from './billing';
-import type { Draft, Initial, Invoice, Issued, Item, Preview as Page, Profile, Result, Theme } from './billing';
+import { api, FinancialRevision, download, emptyEntry, errorMessage, isDesktop, isIssued, isProduction, money, openPrintable, useDraft } from './billing';
+import type { Draft, Initial, Invoice, Issued, Item, LinkedNumbering, Preview as Page, Profile, Result, Theme } from './billing';
 import { Button, Dialog, Field, IconButton, Select } from './material';
 import type { SelectOption } from './material';
 import { Editor } from './Editor';
@@ -43,12 +43,12 @@ function Choices({ modal }: { modal: Extract<Modal, { type: 'choices' }> }) {
   </>;
 }
 
-function ProfileDialog({ profile, states, busy, close, save }: {
-  profile: Profile; states: SelectOption[]; busy: boolean; close: () => void; save: (profile: Profile) => Promise<boolean>;
+function ProfileDialog({ profile, states, busy, close, save, mobileLink, edition }: {
+  profile: Profile; states: SelectOption[]; busy: boolean; mobileLink?: boolean; edition?: Initial['edition']; close: () => void; save: (profile: Profile) => Promise<boolean>;
 }) {
   const brand = document.querySelector<HTMLMetaElement>('meta[name="counter-brand"]')?.content;
   const [draft, setDraft] = useState({ ...profile, name: profile.name ||
-    (isProduction() && brand && brand !== 'COUNTER-037' ? brand : '') });
+    (isProduction() && edition?.isPrivate && brand && brand !== 'COUNTER-037' ? brand : '') });
   const [error, setError] = useState('');
   const fields = [['name', 'Business name', 100], ['gstin', 'Supplier GSTIN', 15], ['phone', 'Cell number', 25],
     ['address', 'Complete address', 240], ['bank', 'Bank details', 200], ['terms', 'Terms & conditions', 440]] as const;
@@ -64,18 +64,19 @@ function ProfileDialog({ profile, states, busy, close, save }: {
         onValue={value => setDraft(previous => ({ ...previous, [key]: value }))} />)}
       <Select label="Supplier state" value={draft.state} options={states}
         onValue={state => setDraft(previous => ({ ...previous, state }))} />
-      {!isProduction() && <Field label="Test invoice series" value="TST" readOnly />}
+      {!isProduction() && !mobileLink && <Field label="Test invoice series" value="TST" readOnly />}
     </div>
     {error && <p className="field-error" role="alert">{error}</p>}
   </Dialog>;
 }
 
-function BillingBar({ record, result, status, busy, save, exportPdf, issue }: {
-  record: Invoice; result?: Result; status: string; busy: boolean;
+function BillingBar({ record, result, status, busy, save, exportPdf, issue, mobileLink }: {
+  record: Invoice; result?: Result; status: string; busy: boolean; mobileLink?: boolean;
   save: () => void; exportPdf: () => void; issue: () => void;
 }) {
   const totals = result?.totals;
   const issued = isIssued(record);
+  const documentPending = mobileLink && issued && record.document.status !== 'ready';
   return <footer className="billing-bar chrome">
     <div className="bill-money">
       <span>Grand total</span>
@@ -93,8 +94,8 @@ function BillingBar({ record, result, status, busy, save, exportPdf, issue }: {
       <span className="save-status" role="status">{status}</span>
       <div className="bill-actions">
         {!issued && <Button icon="save" disabled={busy} onClick={save}>Save draft</Button>}
-        <Button kind="outlined" icon="download" disabled={busy} onClick={exportPdf}>Export PDF</Button>
-        <Button kind="filled" icon="print" disabled={busy} onClick={issue}>{issued ? (isDesktop() ? 'Print invoice' : 'Open printable PDF') : isProduction() ? 'Finalize invoice' : 'Finalize and Print'}</Button>
+        <Button kind="outlined" icon="download" disabled={busy || documentPending} onClick={exportPdf}>Export PDF</Button>
+        <Button kind="filled" icon="print" disabled={busy || documentPending} onClick={issue}>{issued ? (isDesktop() ? 'Print invoice' : 'Open printable PDF') : isProduction() || mobileLink ? 'Finalize invoice' : 'Finalize and Print'}</Button>
       </div>
     </div>
   </footer>;
@@ -127,7 +128,8 @@ function Studio({ initial }: { initial: Initial }) {
   const [appearance, setAppearance] = useState(() => initial.appearance ?? readAppearance());
   const systemDark = useMedia('(prefers-color-scheme: dark)');
   const resolvedTheme = theme === 'system' ? systemDark ? 'dark' : 'light' : theme;
-  const [modal, setModal] = useState<Modal | undefined>(() => initial.productionStatus === 'setup' ? { type: 'profile' } : undefined);
+  const [modal, setModal] = useState<Modal | undefined>(() =>
+    (initial.productionStatus === 'setup' || (initial.desktop && !initial.profile.name)) ? { type: 'profile' } : undefined);
   const [productionStatus, setProductionStatus] = useState(initial.productionStatus);
   const [busy, setBusy] = useState(false);
   const locked = useRef(false);
@@ -149,18 +151,82 @@ function Studio({ initial }: { initial: Initial }) {
   const customerKey = useRef<string>();
   const productKey = useRef<string>();
   const issued = isIssued(record);
-  const [proposal, setProposal] = useState<{ date: string; number?: string }>();
+  const [financialRevision, setFinancialRevision] = useState('');
+  const [phoneConnected, setPhoneConnected] = useState<boolean>();
+  const [authorityHolder, setAuthorityHolder] = useState<'desktop' | 'phone'>('desktop');
+  const [outboundPending, setOutboundPending] = useState(0);
+  const [finalizingPhase, setFinalizingPhase] = useState('');
+  const [queuedId, setQueuedId] = useState<string>();
+  const [expiredId, setExpiredId] = useState<string>();
+  const draftPending = !issued && queuedId === record.id;
+  const draftExpired = draftPending && expiredId === record.id;
+  const documentStatus = issued ? record.document.status : undefined;
+  const draftRef = draft.current;
+  const loadDraft = draft.load;
+  useEffect(() => {
+    if (!initial.mobileLink) return;
+    const controller = new AbortController();
+    const refresh = () => void api<{status: string; financialImported: number; originalsArchived: number; authorityHolder?: 'desktop' | 'phone'; outboundPending?: number}>('link-status', {}, { signal: controller.signal })
+      .then(data => {
+        if (controller.signal.aborted) return;
+        setPhoneConnected(data.status === 'connected');
+        if (data.authorityHolder) setAuthorityHolder(data.authorityHolder);
+        setOutboundPending(data.outboundPending ?? 0);
+        setFinancialRevision(data.financialImported + ':' + data.originalsArchived);
+      })
+      .catch(() => { if (!controller.signal.aborted) setPhoneConnected(false); });
+    refresh();
+    const timer = window.setInterval(refresh, 1000);
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [initial.mobileLink]);
+  useEffect(() => {
+    if (!initial.mobileLink || documentStatus === 'ready') return;
+    const controller = new AbortController();
+    const watch = async () => {
+      try {
+        const status = await api<{record?: Issued; pending?: boolean; expired?: boolean}>(
+          'issuance-status', { id: record.id }, { signal: controller.signal },
+        );
+        if (controller.signal.aborted || draftRef.current.id !== record.id) return;
+        if (status.record) {
+          if (!isIssued(draftRef.current)) {
+            loadDraft(status.record, true);
+            setPageNumber(0);
+            setEntryError(undefined);
+            setModal(previous => previous?.type === 'issue' ? undefined : previous);
+          } else if (draftRef.current.document.status !== status.record.document.status) {
+            loadDraft(status.record, true);
+          }
+        } else if (status.pending) {
+          setQueuedId(record.id);
+          if (status.expired) setExpiredId(record.id);
+        }
+      } catch { /* Keep the last known state until the local service responds. */ }
+    };
+    void watch();
+    const timer = window.setInterval(watch, 1000);
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [initial.mobileLink, record.id, documentStatus, draftRef, loadDraft]);
+  const [proposal, setProposal] = useState<{ date: string; number?: string; reason?: string; linked?: LinkedNumbering }>();
   useEffect(() => {
     if (issued || !studioPage) return;
     const controller = new AbortController();
-    const refresh = () => { void api<Numbering>('numbering', { date: record.date }, { signal: controller.signal })
-      .then(data => { if (!controller.signal.aborted) setProposal({ date: record.date, number: data.next[0] ?? 'Series is full' }); })
-      .catch(() => { if (!controller.signal.aborted) setProposal({ date: record.date, number: 'Sequence unavailable' }); }); };
+    const refresh = () => { void api<Numbering & Partial<LinkedNumbering>>('numbering', { date: record.date }, { signal: controller.signal })
+      .then(data => {
+        if (controller.signal.aborted) return;
+        setProposal({ date: record.date, number: data.next[0] ?? (initial.mobileLink ? undefined : 'Series is full'), reason: data.reason, linked: initial.mobileLink ? data as LinkedNumbering : undefined });
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        setProposal({ date: record.date, number: initial.mobileLink ? undefined : 'Sequence unavailable',
+          reason: 'Desktop Link status is unavailable.' });
+      }); };
     refresh();
     window.addEventListener('focus', refresh);
-    const timer = window.setInterval(refresh, 15000);
+    const timer = window.setInterval(refresh, initial.mobileLink ? 1000 : 15000);
     return () => { controller.abort(); window.clearInterval(timer); window.removeEventListener('focus', refresh); };
-  }, [record.date, record.id, issued, studioPage]);
+  }, [record.date, record.id, issued, studioPage, initial.mobileLink, financialRevision]);
+  const currentProposal = proposal?.date === record.date ? proposal : undefined;
   const states = Object.entries(initial.states).map(([key, name]): SelectOption => [key, key + ' · ' + name, name]);
   states.sort((a, b) => Number(a[0]) - Number(b[0]));
   const supplyStates = [...states].sort((a, b) => {
@@ -209,7 +275,7 @@ function Studio({ initial }: { initial: Initial }) {
     return current;
   };
   const update = (patch: Partial<Draft>) => {
-    if (locked.current) return;
+    if (locked.current || draftPending) return;
     setEntryError(undefined);
     draft.update(patch);
   };
@@ -339,8 +405,9 @@ function Studio({ initial }: { initial: Initial }) {
   };
   const startNew = (choice?: 'save' | 'discard') => void run(async () => {
     const before = draft.current.current;
-    if (!isIssued(before) && before.revision && !choice) { setModal({ type: 'new' }); return; }
+    if (!isIssued(before) && before.revision && !choice && !draftPending) { setModal({ type: 'new' }); return; }
     if (!isIssued(before) && !before.revision && !choice) {
+      if(initial.mobileLink && currentProposal?.linked?.dateMismatch) load(await api<Draft>('new'));
       document.querySelector('.editor-pane')?.scrollTo(0, 0);
       return;
     }
@@ -364,21 +431,50 @@ function Studio({ initial }: { initial: Initial }) {
       return;
     }
     void run(async () => {
+      if (initial.mobileLink && authorityHolder === 'phone' && currentProposal?.linked?.dateMismatch) {
+        report(Error('Update the recovered draft to today’s date, then review it before finalizing.'));
+        return;
+      }
       await api<Result>('validate', activeDraft());
       setModal({ type: 'issue' });
     });
   };
   const finalize = () => void run(async () => {
-    if (!await draft.save(true)) return;
-    const response = await api<{ record: Issued; warning?: string }>('finalize', {
-      ...activeDraft(), saved_revision: draft.savedRevision(),
-    });
-    load(response.record);
-    if (isDesktop() && response.record.document.status === 'ready') await openPrintable(Promise.resolve(response.record));
-    if (response.warning) { report(Error(response.warning)); return; }
-    if (!isDesktop() && preferences.auto_pdf) await download(response.record);
-    inform(isProduction() ? 'Invoice finalized successfully.' : isDesktop() || !preferences.auto_pdf
-      ? 'Test invoice finalized and archived.' : 'Test invoice finalized. Printable PDF exported.');
+    if (draftPending || !await draft.save(true)) return;
+    if (initial.mobileLink && authorityHolder === 'phone' && currentProposal?.linked?.dateMismatch) {
+      report(Error('Update the draft to today’s date and review it first.'));
+      close();
+      return;
+    }
+    const submittedId = activeDraft().id;
+    setFinalizingPhase('Finalizing invoice.');
+    try {
+      const response = await api<{ record?: Issued; pending?: boolean; warning?: string; local?: boolean }>('finalize', {
+        ...activeDraft(), saved_revision: draft.savedRevision(),
+      });
+      if (response.pending) {
+        setQueuedId(submittedId);
+        setProposal(undefined);
+        close();
+        inform(phoneConnected ? 'Sent to the paired phone. Waiting for the verified invoice number.' : 'Connection unavailable — draft preserved. The authorized phone will finalize when connected.');
+        return;
+      }
+      if (!response.record) throw Error('Finalization could not be confirmed. The saved draft can be retried.');
+      load(response.record);
+      if (response.warning) { report(Error(response.warning)); return; }
+      if (initial.mobileLink) {
+        inform(response.record.document.status === 'ready'
+          ? `Invoice ${response.record.number} finalized and PDF archived locally.`
+          : `Invoice ${response.record.number} finalized locally.`);
+        return;
+      }
+      if (isDesktop() && response.record.document.status === 'ready') await openPrintable(Promise.resolve(response.record));
+      if (!isDesktop() && preferences.auto_pdf) await download(response.record);
+      inform(isProduction() ? 'Invoice finalized successfully.' : isDesktop() || !preferences.auto_pdf
+        ? 'Test invoice finalized and archived.' : 'Test invoice finalized. Printable PDF exported.');
+    } finally {
+      setFinalizingPhase('');
+    }
   });
   const restoreVault = async (name: string) => {
     if (!await draft.save()) throw Error('Save the active draft before restoring.');
@@ -427,7 +523,7 @@ function Studio({ initial }: { initial: Initial }) {
     <header className="app-header chrome">
       <div className="brand">
         <span className="product-mark" aria-hidden="true" />
-        <div className="brand-text"><strong>{profile.name || initial.editionName || 'Business setup required'}</strong></div>
+        <div className="brand-text"><strong>{(initial.edition?.isPrivate && initial.edition.name) || profile.name || initial.edition?.name || 'Business setup required'}</strong></div>
       </div>
       <div className="header-end"><nav aria-label="Billing navigation" className="main-nav">
         {nav.map(([target, label]) => (target === path || (target === '/invoice-book' && route))
@@ -435,24 +531,44 @@ function Studio({ initial }: { initial: Initial }) {
           : <Button key={target} disabled={busy} onClick={() => openPage(target)}>{label}</Button>)}
       </nav>
       <div className="header-actions">
+        {initial.mobileLink && (
+          <button type="button"
+            className={'link-pill ' + (phoneConnected ? 'is-connected' : phoneConnected === false ? 'is-offline' : 'is-waiting')}
+            title={phoneConnected ? 'Paired phone connected · Open Desktop Link' : phoneConnected === false ? 'Phone offline · Recent mobile invoices may still be waiting to sync' : 'Checking phone connection'}
+            aria-label={phoneConnected ? 'Companion connected. Open Desktop Link' : authorityHolder === 'desktop' ? 'Windows primary billing active. Open Desktop Link' : 'Phone offline. Open Desktop Link'}
+            onClick={() => openPage('/settings#link')}>
+            <span className="link-dot" aria-hidden="true" />
+            <span>{phoneConnected ? 'Connected' : authorityHolder === 'desktop' ? 'Local' : 'Offline'}</span>
+          </button>
+        )}
         <IconButton label={resolvedTheme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
           icon={resolvedTheme === 'light' ? 'moon' : 'sun'} onClick={toggleTheme} />
         <Button kind="tonal" icon="plus" onClick={() => { if (!studioPage) navigate('/'); startNew(); }}
           disabled={busy}>New invoice</Button>
       </div></div>
     </header>
+    <FinancialRevision.Provider value={financialRevision}>
     {route ? <InvoiceBook route={route} navigate={navigate} openDraft={openBookDraft} deleteDraft={deleteBookDraft} />
       : path === '/products' || path === '/customers' ? <CatalogPage key={path} kind={path === '/products' ? 'products' : 'customers'} navigate={navigate} />
       : path === '/reports' ? <ReportsPage />
       : path === '/settings' ? <SettingsPage profile={profile} editProfile={() => setModal({ type: 'profile' })}
           productionStatus={productionStatus} activateProduction={() => setModal({ type: 'activation' })}
           section={section} restore={restoreVault} preferences={preferences} changePreferences={setPreferences}
-          states={states} theme={theme} changeTheme={changeTheme} appearance={appearance} changeAppearance={changeAppearance} navigate={navigate} />
+          states={states} theme={theme} changeTheme={changeTheme} appearance={appearance} changeAppearance={changeAppearance} navigate={navigate} mobileLink={initial.mobileLink} edition={initial.edition} />
       : <>
     <main ref={workspace} className="workspace" style={{ '--editor-width': split + '%' } as CSSProperties}>
-      <Editor record={record} proposedNumber={proposal?.date === record.date ? proposal.number : undefined}
-        openNumbering={() => openPage('/settings#numbering')}
-        supplierState={profile.state} states={supplyStates} result={issued ? record.result : page?.result} busy={busy} error={entryError}
+      <Editor record={record} proposedNumber={draftPending ? undefined : currentProposal?.number ?? currentProposal?.linked?.currentNext ?? currentProposal?.linked?.lastKnown ?? undefined}
+        currentBusinessDate={initial.mobileLink && !draftPending ? currentProposal?.linked?.businessDate : undefined}
+        linkedNumberHint={initial.mobileLink ? draftExpired ? 'Earlier-dated request preserved. Review the saved draft before preparing a new invoice.'
+          : draftPending ? 'Waiting for the phone to finalize this draft.'
+          : authorityHolder === 'desktop' ? (currentProposal?.number
+            ? 'Local invoice number. Finalizes and saves directly on Windows.'
+            : currentProposal?.reason ?? 'Checking local invoice sequence.')
+          : currentProposal?.linked?.dateMismatch ? 'Current business-date sequence shown. Update the saved draft before finalizing.'
+          : currentProposal?.number ? 'Verified phone sequence.'
+          : currentProposal?.reason ?? 'Phone currently holds billing authority. Save draft offline or switch billing in Desktop Link.' : undefined}
+        openNumbering={()=>openPage('/settings#numbering')}
+        supplierState={profile.state} states={supplyStates} result={issued ? record.result : page?.result} busy={busy || draftPending} error={entryError}
         addressWarning={page?.address_warning} update={update}
         actions={{ findCustomer, saveCustomer, findProduct, saveProduct, chooseCustomer, chooseProduct, add, edit, remove, move, duplicate, increment, clear }} />
       <div className="splitter" role="separator" aria-label="Resize invoice editor" aria-controls="billing-editor"
@@ -472,14 +588,24 @@ function Studio({ initial }: { initial: Initial }) {
       <Preview page={page} loading={drawing} changePage={setPageNumber} expanded={expanded} expand={togglePreview} />
     </main>
     <BillingBar record={record} result={issued ? record.result : page?.result}
-      status={isProduction() && issued ? 'Invoice finalized' : statusLabel[draft.status]} busy={busy}
+      status={finalizingPhase ? finalizingPhase
+        : draftExpired ? 'Draft needs review · Earlier date'
+        : draftPending ? 'Queued for phone companion'
+        : initial.mobileLink && issued ? (
+            documentStatus === 'ready'
+              ? (outboundPending > 0 ? 'Invoice finalized · Sync pending' : phoneConnected ? 'Invoice finalized · Synchronized' : 'Invoice finalized')
+              : 'Generating PDF'
+          )
+        : isProduction() && issued ? 'Invoice finalized' : statusLabel[draft.status]}
+      busy={busy || draftPending} mobileLink={initial.mobileLink}
       save={save} exportPdf={exportPdf} issue={print} />
     </>}
+    </FinancialRevision.Provider>
     {notice && <div className={'notice' + (notice.error ? ' notice-error' : '')} role={notice.error ? 'alert' : 'status'}>
       <span>{notice.text}</span><IconButton label="Dismiss message" icon="close" onClick={() => setNotice(undefined)} />
     </div>}
     {modal?.type === 'choices' && <Dialog title={modal.title} close={close}><Choices modal={modal} /></Dialog>}
-    {modal?.type === 'profile' && <ProfileDialog profile={profile} states={states} busy={busy} close={close}
+    {modal?.type === 'profile' && <ProfileDialog profile={profile} states={states} busy={busy} close={close} mobileLink={initial.mobileLink} edition={initial.edition}
       save={value => run(async () => { setProfile(await api<Profile>('profile', value)); if (isProduction()) setProductionStatus(await api<Initial['productionStatus']>('production-status')); close(); inform('Business profile saved.'); })} />}
     {modal?.type === 'activation' && <Dialog title="Activate production billing?" close={close} actions={<>
       <Button onClick={close} disabled={busy}>Cancel</Button>
@@ -492,11 +618,17 @@ function Studio({ initial }: { initial: Initial }) {
       <Button onClick={() => startNew('discard')} disabled={busy}>Discard draft</Button>
       <Button kind="filled" onClick={() => startNew('save')} disabled={busy}>Save and start new</Button>
     </>}><p>Save this draft to reopen it later, or discard it and begin a new invoice.</p></Dialog>}
-    {modal?.type === 'issue' && <Dialog title={isProduction() ? 'Finalize invoice?' : 'Finalize test invoice?'} close={close} actions={<>
+    {modal?.type === 'issue' && <Dialog title={isProduction() || initial.mobileLink ? 'Finalize invoice?' : 'Finalize test invoice?'} close={close} actions={<>
       <Button onClick={close} disabled={busy}>Cancel</Button>
-      <Button kind="filled" onClick={finalize} disabled={busy}>{isProduction() ? 'Finalize invoice' : isDesktop() ? 'Finalize and print' : preferences.auto_pdf ? 'Finalize and export' : 'Finalize invoice'}</Button>
-    </>}><p>{isDesktop() ? 'Assign the invoice number and archive the original before opening the print dialog.'
-      : preferences.auto_pdf ? 'Assign a TST invoice number and download a printable PDF.' : 'Assign a TST invoice number and archive the PDF.'}</p></Dialog>}
+      <Button kind="filled" onClick={finalize} disabled={busy || draftPending || (!!initial.mobileLink && authorityHolder === 'phone' && !currentProposal?.linked?.currentNext && !currentProposal?.linked?.lastKnown)}>{isProduction() || initial.mobileLink ? 'Finalize invoice' : isDesktop() ? 'Finalize and print' : preferences.auto_pdf ? 'Finalize and export' : 'Finalize invoice'}</Button>
+    </>}>{initial.mobileLink ? <>
+      {(currentProposal?.number || currentProposal?.linked?.currentNext || currentProposal?.linked?.lastKnown) &&
+        <p>Invoice <strong className="sp-mono">{currentProposal?.number ?? currentProposal?.linked?.currentNext ?? currentProposal?.linked?.lastKnown}</strong></p>}
+      <p className="quiet-text">{authorityHolder === 'desktop'
+        ? 'This invoice will be finalized and saved locally.'
+        : 'Phone currently holds billing authority. Connect Desktop Link to return billing to Windows, or keep saving drafts offline.'}</p>
+    </> : <p>{isDesktop() ? 'Assign the invoice number and archive the original before opening the print dialog.'
+      : preferences.auto_pdf ? 'Assign a TST invoice number and download a printable PDF.' : 'Assign a TST invoice number and archive the PDF.'}</p>}</Dialog>}
   </div>;
 }
 

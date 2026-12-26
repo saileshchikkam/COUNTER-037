@@ -2,11 +2,11 @@
 
 ![COUNTER-037 Receipt logo](docs/images/counter-mark.png)
 
-**GST Billing Studio for Windows**
+**GST Billing Studio for Windows and Android**
 
 Every bill. Every detail.
 
-COUNTER-037 is a local-first workspace for creating invoices, finding past bills, and exporting sales records. The Soft Precision interface keeps the editor, A4 preview, and billing actions on one screen. Version **1.0.0-rc4** is a Windows x64 testing candidate. Use synthetic records.
+COUNTER-037 is a local-first workspace for creating invoices, finding past bills, and exporting sales records. The Soft Precision interface keeps the editor, A4 preview, and billing actions on one screen. The existing public release is **1.0.0-rc4** for Windows x64. The shared Windows and Android **0.6.0-dev** source is a development candidate. Use synthetic records.
 
 ## Key features
 
@@ -21,6 +21,12 @@ Both views use synthetic records.
 ![Billing Studio in light mode](docs/images/billing-studio-light.png)
 
 ![Billing Studio in dark mode](docs/images/billing-studio-dark.png)
+
+## Shared application family
+
+Windows supports local billing after business setup without an Android companion. Android supports standalone setup or authenticated Desktop Link, with explicit single-writer authority handover where supported. The two platforms share financial specifications, GST parity fixtures, Soft Precision design and signed synchronization. Editions use isolated configuration, data, cryptographic identities, package identifiers and update channels. A previously used standalone phone cannot automatically combine independent financial history with a desktop ledger. Production issuance remains approval-gated.
+
+See [edition architecture and build guide](docs/edition-architecture.md).
 
 ## Install on Windows
 

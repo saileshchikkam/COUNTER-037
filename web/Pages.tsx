@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
-import { api, downloadFile, errorMessage, isDesktop, isProduction, money, openPrintable } from './billing';
+import { DesktopLinkSettings } from './DesktopLink';
+import { useContext, useEffect, useState } from 'react';
+import { api, FinancialRevision, downloadFile, errorMessage, isDesktop, isProduction, money, openPrintable } from './billing';
 import type { Invoice, Profile, Theme } from './billing';
 import type { Appearance } from './appearance';
 import { Button, Dialog, Field, Icon, Select } from './material';
@@ -27,6 +28,7 @@ export type Numbering = { year: string; series: string; initial: number; prefix:
   style_revision: number; use_prefix?: boolean; use_year?: boolean; pad?: boolean; separator?: string };
 
 export function useResource<T>(action: string, parameters = '{}', enabled = true) {
+  const synchronized = useContext(FinancialRevision);
   const [revision, setRevision] = useState(0);
   const [result, setResult] = useState<{ parameters: string; data?: T; error?: string }>();
   useEffect(() => {
@@ -36,7 +38,7 @@ export function useResource<T>(action: string, parameters = '{}', enabled = true
       .then(data => { if (!controller.signal.aborted) setResult({ parameters, data }); })
       .catch(error => { if (!controller.signal.aborted) setResult({ parameters, error: errorMessage(error) }); });
     return () => controller.abort();
-  }, [action, parameters, revision, enabled]);
+  }, [action, parameters, revision, enabled, synchronized]);
   return { data: result?.parameters === parameters ? result.data : undefined,
     error: result?.parameters === parameters ? result.error : undefined,
     refresh: () => setRevision(value => value + 1) };
@@ -270,97 +272,257 @@ export function VaultPage({ restore, navigate }: { restore: (name: string) => Pr
   const execute = (action: () => Promise<void>) => void operation.run(async () => { setStatus(''); await action(); resource.refresh(); });
   const data = resource.data;
   const open = (kind: string) => execute(async () => { await api('vault-open', { kind, period }); });
-  const timestamp = (iso: string) => iso ? new Date(iso).toLocaleString() : 'No verified copy recorded';
+  const timestamp = (iso: string) => iso ? new Date(iso).toLocaleString() : 'None yet';
+  useEffect(() => {
+    const onRefresh = () => resource.refresh();
+    document.addEventListener('counter:vault-refresh', onRefresh);
+    return () => document.removeEventListener('counter:vault-refresh', onRefresh);
+  }, [resource]);
   useEffect(() => {
     if (!data?.archive_pending) return;
     const timer = window.setTimeout(resource.refresh, 1200);
     return () => window.clearTimeout(timer);
   }, [data]);
-  return <div className="vault-content"><div className="utility-heading">
-    <h2>Data Vault</h2><div className="utility-actions">
+  return <section className="sp-page">
+    <header className="sp-page-header">
+      <h2>Data Vault</h2>
       <Button kind="filled" disabled={operation.busy} onClick={() => execute(async () => {
-        const result = await api<{name:string}>('vault-backup'); setStatus('Verified backup saved · ' + result.name);
+        const result = await api<{ name: string }>('vault-backup');
+        setStatus('Verified backup saved · ' + result.name);
       })}>Create backup</Button>
-    </div></div>
-    {status && <p role="status">{status}</p>}
+    </header>
+    {status && <p role="status" className="sp-notice">{status}</p>}
     {!confirm && operation.error && <p role="alert" className="field-error">{operation.error}</p>}
     {!data ? <ResourceStatus error={resource.error} /> : <>
       {data.error && <p role="alert" className="field-error">{data.error}</p>}
-      <div className="vault-panels">
-        <section><h2>Document Archive</h2><p>{data.pdf_path}</p>
-          <p>{data.pdf_count} readable PDFs · Latest copy {timestamp(data.last_pdf)}</p>
-          {data.archive_pending > 0 && <p role="status">Checking {data.archive_pending} invoice archives</p>}
+      <div className="sp-grid-2">
+        <div className="sp-card sp-vault-card">
+          <div className="sp-card-header">
+            <h3>Invoice Archive</h3>
+            <span className="sp-stat-pill">{data.pdf_count} PDFs</span>
+          </div>
+          <p className="quiet-text">Last copy · {timestamp(data.last_pdf)}</p>
+          {data.archive_pending > 0 && <p role="status" className="quiet-text">Checking {data.archive_pending} invoice archives…</p>}
           {data.archive_error && <p role="alert" className="field-error">{data.archive_error}</p>}
-          <div className="utility-actions"><Button kind="outlined" onClick={() => open('pdf')}>Open document archive</Button>
-            <Button disabled={operation.busy} onClick={() => execute(async () => { await api('vault-archive-retry'); })}>
-              Retry invoice archives</Button></div>
-          {data.periods.length > 0 && <div className="utility-actions">
-            <Select label="Archive year or month" value={period} onValue={setPeriod} options={[
+          <div className="sp-action-row">
+            <Button kind="outlined" onClick={() => open('pdf')}>Open archive</Button>
+            <Button disabled={operation.busy} onClick={() => execute(async () => { await api('vault-archive-retry'); })}>Retry</Button>
+          </div>
+          {data.periods.length > 0 && <div className="sp-action-row">
+            <Select className="sp-compact-select" label="Period" value={period} onValue={setPeriod} options={[
               ['', 'Choose a period'], ...[...new Set(data.periods.map(value => value.slice(0, 4)))].map(value => [value, value] as SelectOption),
               ...data.periods.map(value => [value, value] as SelectOption)]} />
-            <Button disabled={!period} onClick={() => open('period')}>Open selected folder</Button></div>}
-        </section>
-        <section><h2>Excel Reports</h2><p>{data.excel_path}</p>
-          <p>{data.excel_count} saved reports · Latest copy {timestamp(data.last_excel)}</p>
-          <Button kind="outlined" onClick={() => open('excel')}>Open Excel Reports</Button></section>
-        <section><h2>Database Backups</h2><p>{data.primary}</p>
-          <p className="quiet-text">Live database · {data.database}</p>
-          <p>Database integrity {data.healthy ? 'verified' : 'check failed'} · Last backup {backupTime(data.last_primary || data.last.name)}</p>
-          <Button kind="outlined" onClick={() => open('primary')}>Open backup folder</Button></section>
-        <section><h2>Secondary Backup</h2><p>{data.secondary_path || 'Choose a separate folder or removable device.'}</p>
-          <p>Last verified copy {backupTime(data.last_secondary)}</p>
-          <Button kind="outlined" disabled={!data.secondary_path} onClick={() => open('secondary')}>Open secondary folder</Button></section>
+            <Button disabled={!period} onClick={() => open('period')}>Open folder</Button>
+          </div>}
+        </div>
+        <div className="sp-card sp-vault-card">
+          <div className="sp-card-header">
+            <h3>Excel Reports</h3>
+            <span className="sp-stat-pill">{data.excel_count} reports</span>
+          </div>
+          <p className="quiet-text">Last copy · {timestamp(data.last_excel)}</p>
+          <div className="sp-action-row">
+            <Button kind="outlined" onClick={() => open('excel')}>Open reports</Button>
+          </div>
+        </div>
+        <div className="sp-card sp-vault-card">
+          <div className="sp-card-header">
+            <h3>Database Backups</h3>
+            <span className={'sp-badge ' + (data.healthy ? 'sp-badge-connected' : 'sp-badge-revoked')}>
+              {data.healthy ? 'Integrity ok' : 'Check failed'}
+            </span>
+          </div>
+          <p className="quiet-text">Last backup · {backupTime(data.last_primary || data.last.name) || 'None yet'}</p>
+          <div className="sp-action-row">
+            <Button kind="outlined" onClick={() => open('primary')}>Open backups</Button>
+          </div>
+        </div>
+        <div className="sp-card sp-vault-card">
+          <div className="sp-card-header">
+            <h3>Secondary Backup</h3>
+            <span className="sp-stat-pill">{data.secondary_path ? 'Configured' : 'Optional'}</span>
+          </div>
+          <p className="quiet-text">Last verified · {backupTime(data.last_secondary) || 'None yet'}</p>
+          <div className="sp-action-row">
+            <Button kind="outlined" disabled={!data.secondary_path} onClick={() => open('secondary')}>Open folder</Button>
+            {isDesktop() && <Button onClick={() => { window.location.assign('/desktop-command/pick-secondary'); }}>Browse…</Button>}
+          </div>
+        </div>
       </div>
-      <section><h2>Find archived invoices</h2>
+
+      <div className="sp-card">
+        <h3>Find archived invoices</h3>
         <Field label="Invoice number, customer or date" type="search" value={query} max={120} onValue={setQuery} />
-        <div className="utility-actions"><span>Include customer names in readable PDF filenames</span>
+        <div className="preference-row sp-compact-row">
+          <span>Include customer names in readable PDF filenames</span>
           <md-switch aria-label="Include customer names in filenames" selected={data.customer_names || undefined} onClick={() => execute(async () => {
             await api('vault-customer-names', { include: !data.customer_names });
-          })} /></div>
-        {query.trim() && (search.error ? <p role="alert">{search.error}</p> : search.data ? <>
-          {search.data.length === 0 && <p>No matching invoices.</p>}
+          })} />
+        </div>
+        {query.trim() && (search.error ? <p role="alert" className="field-error">{search.error}</p> : search.data ? <>
+          {search.data.length === 0 && <p className="quiet-text">No matching invoices.</p>}
           {search.data.map(row => <div className="preference-row" key={row.id}>
             <span><strong>{row.number}</strong> · {row.date}{row.customer && ` · ${row.customer}`}</span>
-            <div className="utility-actions"><Button onClick={() => execute(() => openPrintable(api<Invoice>('record', { id: row.id, issued: true, activate: false })))}>Open PDF</Button>
-              <Button onClick={() => execute(async () => { await api('vault-open', { kind: 'document', id: row.id }); })}>Open containing folder</Button>
-              <Button onClick={() => navigate(`/invoice-book/${row.date.slice(0, 7).replace('-', '/')}#invoice=${encodeURIComponent(row.number)}`)}>View in Invoice Book</Button></div>
+            <div className="sp-action-row">
+              <Button onClick={() => execute(() => openPrintable(api<Invoice>('record', { id: row.id, issued: true, activate: false })))}>Open PDF</Button>
+              <Button onClick={() => execute(async () => { await api('vault-open', { kind: 'document', id: row.id }); })}>Folder</Button>
+              <Button onClick={() => navigate(`/invoice-book/${row.date.slice(0, 7).replace('-', '/')}#invoice=${encodeURIComponent(row.number)}`)}>Invoice Book</Button>
+            </div>
           </div>)}
         </> : <ResourceStatus />)}
-      </section>
-      <section><h2>Secondary backup destination</h2><div className="utility-fields">
-        <Field label="Existing local folder" value={destination ?? data.secondary} onValue={setDestination} />
-        <Button kind="outlined" disabled={operation.busy || destination === undefined} onClick={() => execute(async () => {
-          await api('vault-secondary', { folder: destination }); setDestination(undefined); setStatus('Secondary destination updated.');
-        })}>Save destination</Button>
-      </div></section>
-      <section><h2>Backup history</h2>{data.history.length ? <div className="table-scroll"><table>
-        <thead><tr><th scope="col">Snapshot</th><th scope="col">Type</th><th scope="col">Actions</th></tr></thead>
-        <tbody>{data.history.map(row => <tr key={row.name}><td title={row.name}>{backupTime(row.name)}</td><td>{row.type}</td><td><div className="utility-actions">
-          <Button disabled={operation.busy} onClick={() => execute(async () => {
-            await api('verify-backup', {name:row.name}); setStatus('Checksum and database verified · ' + row.name);
-          })}>Verify</Button>
-          <Button disabled={operation.busy} onClick={() => { operation.clear(); setConfirm(row.name); }}>Restore</Button>
-        </div></td></tr>)}</tbody></table></div> : <p>No backups yet.</p>}</section>
+      </div>
+
+      <div className="sp-card">
+        <h3>Secondary backup destination</h3>
+        <p className="quiet-text">Keep a separate removable drive or external folder. A folder on the same physical drive does not protect against drive failure.</p>
+        <div className="sp-destination-row">
+          <Field label="Existing local folder" value={destination ?? data.secondary} onValue={setDestination} />
+          <div className="sp-action-row">
+            {isDesktop() && <Button kind="outlined" onClick={() => { window.location.assign('/desktop-command/pick-secondary'); }}>Browse…</Button>}
+            <Button kind="outlined" disabled={operation.busy || destination === undefined} onClick={() => execute(async () => {
+              await api('vault-secondary', { folder: destination }); setDestination(undefined); setStatus('Secondary destination updated.');
+            })}>Save destination</Button>
+          </div>
+        </div>
+      </div>
+
+      <div className="sp-card">
+        <h3>Backup history</h3>
+        {data.history.length ? <div className="table-scroll"><table>
+          <thead><tr><th scope="col">Snapshot</th><th scope="col">Type</th><th scope="col">Actions</th></tr></thead>
+          <tbody>{data.history.map(row => <tr key={row.name}><td title={row.name}>{backupTime(row.name)}</td><td>{row.type}</td><td><div className="sp-action-row">
+            <Button disabled={operation.busy} onClick={() => execute(async () => {
+              await api('verify-backup', { name: row.name }); setStatus('Checksum and database verified · ' + row.name);
+            })}>Verify</Button>
+            <Button disabled={operation.busy} onClick={() => { operation.clear(); setConfirm(row.name); }}>Restore</Button>
+          </div></td></tr>)}</tbody></table></div> : <p className="quiet-text">No backups yet.</p>}
+      </div>
+
+      <details className="sp-card sp-details">
+        <summary>Storage details</summary>
+        <dl className="sp-kv-grid sp-kv-stack">
+          <div><dt>Invoice Archive path</dt><dd className="sp-mono">{data.pdf_path}</dd></div>
+          <div><dt>Excel Reports path</dt><dd className="sp-mono">{data.excel_path}</dd></div>
+          <div><dt>Database Backups path</dt><dd className="sp-mono">{data.primary}</dd></div>
+          <div><dt>Live database file</dt><dd className="sp-mono">{data.database}</dd></div>
+          <div><dt>Secondary Backup path</dt><dd className="sp-mono">{data.secondary_path || 'Not configured'}</dd></div>
+        </dl>
+      </details>
     </>}
     {confirm && <Dialog title={isProduction() ? 'Restore this backup?' : 'Restore this test backup?'} close={() => setConfirm(undefined)} actions={<>
       <Button disabled={operation.busy} onClick={() => setConfirm(undefined)}>Cancel</Button>
       <Button kind="filled" disabled={operation.busy} onClick={() => execute(async () => {
         await restore(confirm); setConfirm(undefined); setStatus('Test backup restored. Recovery copy saved.');
       })}>Confirm and restore backup</Button>
-    </>}><p>Compare this snapshot with the latest invoices and numbering history, including other backups. Confirm only after checking for later invoices.</p>
+    </>}>
+      <p>Compare this snapshot with the latest invoices and numbering history, including other backups. Confirm only after checking for later invoices.</p>
       <p>The application verifies the backup and saves a recovery copy before restoring.</p><p>{backupTime(confirm)}</p>
-      {operation.error && <p role="alert" className="field-error">{operation.error}</p>}</Dialog>}
-  </div>;
+      {operation.error && <p role="alert" className="field-error">{operation.error}</p>}
+    </Dialog>}
+  </section>;
 }
 
 const settingsGroups = [
-  ['Business', [['profile', 'Business Profile', 'edit'], ['numbering', 'Invoice Numbering', 'edit'], ['printing', 'Invoice and Printing', 'print'], ['vault', 'Data Vault', 'save']]],
-  ['Preferences', [['appearance', 'Appearance', 'sun'], ['shortcuts', 'Keyboard Shortcuts', 'plus']]],
-  ['', [['about', 'About COUNTER-037', 'right']]],
+  ['Business', [['profile', 'Business Profile', 'building'], ['invoice', 'Invoice Settings', 'hash'], ['vault', 'Data Vault', 'save']]],
+  ['Preferences', [['appearance', 'Appearance', 'sun'], ['shortcuts', 'Keyboard Shortcuts', 'keyboard']]],
+  ['Support', [['about', 'About COUNTER-037', 'info']]],
 ] as const;
 
-export function SettingsPage({ section, restore, profile, editProfile, activateProduction, productionStatus, preferences, changePreferences, states, theme, changeTheme, appearance, changeAppearance, navigate }: {
-  section?: string; restore: (name: string) => Promise<void>;
+type SoftwareUpdateState = {
+  version: string; latest?: string; state: string; configured: boolean; checked?: string;
+  notes?: string; bytes?: number; progress?: number; message?: string; signedPublisher?: boolean;
+  edition?: string; channel?: string;
+};
+function SoftwareUpdatesPanel({ edition }: { edition?: import('./billing').EditionInfo }) {
+  const [updates, setUpdates] = useState<SoftwareUpdateState>();
+  const [access, setAccess] = useState('');
+  const [report, setReport] = useState<object>();
+  const [message, setMessage] = useState('');
+  const operation = useAction();
+  const busy = updates?.state === 'checking' || updates?.state === 'downloading';
+  useEffect(() => {
+    let active = true;
+    const refresh = () => void api<SoftwareUpdateState>('private-update-status')
+      .then(value => { if (active) setUpdates(value); }).catch(() => {});
+    refresh();
+    const interval = busy ? window.setInterval(refresh, 750) : undefined;
+    return () => { active = false; window.clearInterval(interval); };
+  }, [busy]);
+  const check = (action: 'check' | 'download') => void operation.run(async () =>
+    setUpdates(await api<SoftwareUpdateState>('private-update-' + action, { access })));
+  const saveReport = () => {
+    if (!report) return;
+    const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }));
+    const link = document.createElement('a');
+    link.href = url; link.download = 'COUNTER-diagnostic.json'; link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 30000);
+  };
+  const isPrivate = edition?.isPrivate ?? false;
+  return <section className="sp-page">
+    <header className="sp-page-header">
+      <h2>Software Updates</h2>
+      <span className="sp-stat-pill">{edition?.label ?? 'Public edition'}</span>
+    </header>
+
+    <div className="sp-card">
+      <div className="sp-card-header">
+        <h3>Application updates</h3>
+        <span className={'sp-badge ' + (updates?.configured ? 'sp-badge-connected' : 'sp-badge-waiting')}>
+          {updates?.configured ? updates.state : 'Not configured'}
+        </span>
+      </div>
+      <dl className="sp-kv-grid">
+        <div><dt>Installed version</dt><dd className="sp-mono">{updates?.version ?? edition?.version ?? '0.6.0-dev'}</dd></div>
+        <div><dt>Update channel</dt><dd>{isPrivate ? 'Private pilot (signed)' : 'Public channel (signed)'}</dd></div>
+        <div><dt>Availability</dt><dd>{updates?.latest ? `Version ${updates.latest} (${Math.ceil((updates.bytes ?? 0) / 1048576)} MB)` : updates?.configured ? (updates.state === 'current' ? 'Up to date' : 'Check to verify') : 'Service not configured'}</dd></div>
+        <div><dt>Last successful check</dt><dd>{updates?.checked ? new Date(updates.checked).toLocaleString() : 'Not checked'}</dd></div>
+      </dl>
+      {!updates?.configured ? (
+        <p className="quiet-text">Remote update delivery is not configured on this installation. Verified local installers remain supported.</p>
+      ) : <div className="sp-action-row">
+        <Field label="Temporary update access" type="password" value={access} onValue={setAccess} />
+        <Button kind="outlined" disabled={!access || busy || operation.busy} onClick={() => check('check')}>Check for updates</Button>
+      </div>}
+      {updates?.notes && <p className="quiet-text">{updates.notes}</p>}
+      {updates?.state === 'available' && <div className="sp-action-row">
+        <Button kind="filled" disabled={!access || operation.busy} onClick={() => check('download')}>Download &amp; update</Button>
+      </div>}
+      {updates?.state === 'downloading' && <progress aria-label="Downloading update" value={updates.progress ?? 0} max={updates.bytes || 1} />}
+      {updates?.state === 'ready' && <div className="sp-action-row">
+        {!updates.signedPublisher && <p className="quiet-text">Signed release package. Windows may ask you to review the publisher.</p>}
+        <Button kind="filled" onClick={() => { window.location.href = '/desktop-command/update'; }}>Install update</Button>
+      </div>}
+      {updates?.message && <p role="status" className="sp-notice">{updates.message}</p>}
+    </div>
+
+    <div className="sp-card">
+      <h3>Recovery</h3>
+      <p className="quiet-text">Create a verified recovery snapshot before replacing a paired phone. A backup alone cannot activate a replacement phone without reconciliation.</p>
+      <div className="sp-action-row">
+        <Button kind="outlined" disabled={operation.busy} onClick={() => void operation.run(async () => {
+          const result = await api<{ message: string }>('private-recovery-review'); setMessage(result.message);
+        })}>Prepare device replacement</Button>
+      </div>
+      {message && <p role="status" className="sp-notice">{message}</p>}
+    </div>
+
+    <div className="sp-card">
+      <h3>Diagnostics</h3>
+      <p className="quiet-text">Generate a privacy-safe report with versions, connection state, and sync counts. Customer data and keys are excluded.</p>
+      <div className="sp-action-row">
+        <Button kind="outlined" disabled={operation.busy} onClick={() => void operation.run(async () =>
+          setReport(await api<object>('private-diagnostics')))}>Review diagnostic report</Button>
+        {report && <Button kind="outlined" onClick={saveReport}>Save JSON report</Button>}
+      </div>
+      {report && <pre className="sp-pre">{JSON.stringify(report, null, 2)}</pre>}
+    </div>
+
+    {operation.error && <p role="alert" className="field-error">{operation.error}</p>}
+  </section>;
+}
+
+export function SettingsPage({ section, restore, profile, editProfile, activateProduction, productionStatus, preferences, changePreferences, states, theme, changeTheme, appearance, changeAppearance, navigate, mobileLink, edition }: {
+  section?: string; mobileLink?: boolean; edition?: import('./billing').EditionInfo; restore: (name: string) => Promise<void>;
   profile: Profile; editProfile: () => void; activateProduction: () => void; productionStatus?: import('./billing').ProductionStatus; preferences: Preferences; changePreferences: (values: Preferences) => void;
   states: SelectOption[]; theme: Theme; changeTheme: (theme: Theme) => void; navigate: (path: string) => void;
   appearance: Appearance; changeAppearance: (value: Appearance) => void;
@@ -368,70 +530,275 @@ export function SettingsPage({ section, restore, profile, editProfile, activateP
   const [values, setValues] = useState(preferences);
   const [feedback, setFeedback] = useState('');
   const operation = useAction();
-  const selected = settingsGroups.some(([, items]) => items.some(([id]) => id === section)) ? section : 'profile';
+  const groups = mobileLink ? [
+    ['Business', [['profile', 'Business Profile', 'building'], ['link', 'Desktop Link', 'link'],
+      ['invoice', 'Invoice Settings', 'hash'], ['vault', 'Data Vault', 'save']]],
+    settingsGroups[1],
+    ['Support', [['updates', 'Software Updates', 'download'], ['about', 'About COUNTER-037', 'info']]],
+  ] as const : settingsGroups;
+  const normalized = section === 'numbering' || section === 'printing' ? 'invoice' : section;
+  const selected = groups.some(([, items]) => items.some(([id]) => id === normalized)) ? normalized : 'profile';
+  const invoicePrefsBlock = <div className="sp-card">
+    <h3>Invoice &amp; printing preferences</h3>
+    <div className="preference-row printing-row"><span>Default place of supply</span>
+      <Select label="Default place of supply" value={values.supply} options={[['', 'Use supplier state'], ...states]}
+        onValue={supply => setValues({ ...values, supply })} />
+    </div>
+    {!isDesktop() && <div className="preference-row printing-row"><span>PDF after finalization</span>
+      <Select label="PDF after finalization" value={values.auto_pdf ? 'auto' : 'manual'}
+        options={[['auto', 'Download printable PDF'], ['manual', 'Archive and download on demand']]}
+        onValue={value => setValues({ ...values, auto_pdf: value === 'auto' })} />
+    </div>}
+    <div className="preference-row"><span>Invoice template</span><span className="quiet-text">GST Invoice v1.2 · A4</span></div>
+    <div className="preference-row"><span>Copy designation</span><span className="quiet-text">Original for recipient</span></div>
+    <div className="sp-action-row">
+      <Button kind="filled" disabled={operation.busy} onClick={() => void operation.run(async () => {
+        setFeedback(''); changePreferences(await api('preferences-save', values));
+        setFeedback('Invoice preferences saved.');
+      })}>Save invoice preferences</Button>
+    </div>
+    {feedback && <p role="status" className="sp-notice">{feedback}</p>}
+    {operation.error && <p role="alert" className="field-error">{operation.error}</p>}
+  </div>;
+
   return <main className="utility-page settings-workspace" id="page-content"><h1>Settings</h1>
     <div className="settings-layout">
-      <nav className="settings-sections" aria-label="Settings sections">{settingsGroups.map(([group, items]) =>
-        <div key={group || 'about'} className={group ? 'settings-group' : 'settings-group settings-about'}>
+      <nav className="settings-sections" aria-label="Settings sections">{groups.map(([group, items]) =>
+        <div key={group || 'about'} className="settings-group">
         {group && <p>{group}</p>}{items.map(([id, label, icon]) =>
         <a key={id} href={'/settings#' + id} aria-current={id === selected ? 'location' : undefined}
           onClick={event => { if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
             event.preventDefault(); navigate('/settings#' + id); } }}>
-          <Icon name={icon} />{label}</a>)}{!group && <small>V1.0 RC4</small>}</div>)}</nav>
+          <Icon name={icon} />{label}</a>)}</div>)}</nav>
       <div className="settings-panel" key={selected}>
-    {selected === 'profile' && <section><div className="utility-heading"><h2>Business Profile</h2>
-      <Button kind="outlined" onClick={editProfile}>Edit business</Button></div>
-      <h3>{profile.name || 'Business profile required'}</h3><dl className="profile-summary">
-      {([['GSTIN', profile.gstin], ['Address', profile.address], ['Phone', profile.phone], ['Bank details', profile.bank], ['Terms', profile.terms]] as const)
-        .filter(([, value]) => value).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
-      </dl>{productionStatus === 'setup' && <p>Complete Business Setup before applying for billing approval.</p>}
-      {productionStatus === 'approval-required' && <p>Issuance is locked pending owner and accountant approval. You can save drafts and export draft PDFs.</p>}
-      {productionStatus === 'approved' && <Button kind="outlined" onClick={activateProduction}>Activate approved billing</Button>}
-      {productionStatus === 'active' && <p>Billing is active for the approved scope.</p>}</section>}
-    {selected === 'printing' && <section><h2>Invoice and Printing</h2>
-      <div className="preference-row printing-row"><span>Default place of supply</span>
-        <Select label="Default place of supply" value={values.supply} options={[[ '', 'Use supplier state' ], ...states]}
-          onValue={supply => setValues({ ...values, supply })} />
-      </div>{!isDesktop() && <div className="preference-row printing-row"><span>PDF after finalization</span>
-        <Select label="PDF after finalization" value={values.auto_pdf ? 'auto' : 'manual'}
-          options={[[ 'auto', 'Download printable PDF' ], [ 'manual', 'Archive and download on demand' ]]}
-          onValue={value => setValues({ ...values, auto_pdf: value === 'auto' })} />
-      </div>}
-        <Button kind="filled" disabled={operation.busy} onClick={() => void operation.run(async () => {
-          setFeedback(''); changePreferences(await api('preferences-save', values));
-          setFeedback('Invoice preferences saved.');
-        })}>Save invoice preferences</Button>
-      {feedback && <p role="status">{feedback}</p>}{operation.error && <p role="alert" className="field-error">{operation.error}</p>}
-    </section>}
-    {selected === 'numbering' && <InvoiceNumbering />}
-    {selected === 'vault' && <VaultPage restore={restore} navigate={navigate} />}
-    {selected === 'appearance' && <section><h2>Appearance</h2><h3>Color theme</h3>
-      <div className="theme-choices" role="group" aria-label="Color theme">
-        {(['light', 'dark', 'system'] as const).map(choice => <button type="button" key={choice} aria-pressed={choice === theme}
-          onClick={() => changeTheme(choice)}><span className={`theme-mini ${choice}`} aria-hidden="true"><i /><i /><i /></span>
-          {choice[0].toUpperCase() + choice.slice(1)}</button>)}
+    {selected === 'profile' && <section className="sp-page">
+      <header className="sp-page-header"><h2>Business Profile</h2>
+        <Button kind="outlined" onClick={editProfile}>Edit business</Button></header>
+      <div className="sp-card">
+        <h3>{profile.name || 'Business profile required'}</h3>
+        <dl className="profile-summary">
+          {([['GSTIN', profile.gstin], ['Address', profile.address], ['Phone', profile.phone], ['Bank details', profile.bank], ['Terms', profile.terms]] as const)
+            .filter(([, value]) => value).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+        </dl>
+        {productionStatus === 'setup' && <p className="quiet-text">Complete Business Setup before applying for billing approval.</p>}
+        {productionStatus === 'approval-required' && <p className="quiet-text">Issuance is locked pending owner and accountant approval. You can save drafts and export draft PDFs.</p>}
+        {productionStatus === 'approved' && <Button kind="outlined" onClick={activateProduction}>Activate approved billing</Button>}
+        {productionStatus === 'active' && <p className="quiet-text">Billing is active for the approved scope.</p>}
       </div>
-      <div className="preference-row"><span>Interface text size</span><Select label="Text size" value={appearance.text}
-        onValue={value => changeAppearance({ ...appearance, text: value as Appearance['text'] })}
-        options={[[ 'small', 'Small' ], [ 'default', 'Default' ], [ 'large', 'Large' ]]} /></div>
-      <div className="preference-row"><span>Workspace density</span><Select label="Density" value={appearance.density}
-        onValue={value => changeAppearance({ ...appearance, density: value as Appearance['density'] })}
-        options={[[ 'compact', 'Compact' ], [ 'comfortable', 'Comfortable' ]]} /></div>
-      <div className="preference-row"><span>Reduce animations</span><md-switch aria-label="Reduce animations"
-        selected={appearance.reduce || undefined} onClick={() => changeAppearance({ ...appearance, reduce: !appearance.reduce })} /></div>
     </section>}
-    {selected === 'shortcuts' && <section><h2>Keyboard Shortcuts</h2>
-      <h3>Product entry</h3><dl className="shortcuts"><dt>Add or update product</dt><dd><kbd>Ctrl</kbd> + <kbd>Enter</kbd></dd></dl>
-      <h3>Saving and finalization</h3><dl className="shortcuts"><dt>Save draft</dt><dd><kbd>Ctrl</kbd> + <kbd>S</kbd></dd>
-        <dt>Finalize and print</dt><dd><kbd>Ctrl</kbd> + <kbd>P</kbd></dd></dl>
-      <h3>Document actions</h3><dl className="shortcuts"><dt>Exit full-screen preview</dt><dd><kbd>Esc</kbd></dd>
-        {isDesktop() && <><dt>Toggle application fullscreen</dt><dd><kbd>F11</kbd></dd></>}</dl></section>}
-    {selected === 'about' && <section><h2>About COUNTER-037</h2><span className="product-mark" aria-hidden="true" />
-      <p>GST Billing Studio</p><p>Every bill. Every detail.</p><p>Version 1.0 RC4 · Build 5 · Soft Precision · GST Invoice v1.2</p>
-      <p>{isProduction() ? 'Production store.' : 'Local test environment.'} Records and documents are stored on this computer.</p>
-      <Button kind="outlined" onClick={() => navigate('/settings#vault')}>View storage and backups</Button></section>}
+    {selected === 'link' && mobileLink && <DesktopLinkSettings edition={edition} />}
+    {selected === 'invoice' && <section className="sp-page">
+      <header className="sp-page-header"><h2>Invoice Settings</h2></header>
+      {mobileLink ? <LinkedInvoiceNumbering /> : <div className="sp-card"><InvoiceNumbering /></div>}
+      {invoicePrefsBlock}
+    </section>}
+    {selected === 'updates' && mobileLink && <SoftwareUpdatesPanel edition={edition} />}
+    {selected === 'vault' && <VaultPage restore={restore} navigate={navigate} />}
+    {selected === 'appearance' && <section className="sp-page">
+      <header className="sp-page-header"><h2>Appearance</h2></header>
+      <div className="sp-card">
+        <h3>Color theme</h3>
+        <div className="theme-choices" role="group" aria-label="Color theme">
+          {(['light', 'dark', 'system'] as const).map(choice => <button type="button" key={choice} aria-pressed={choice === theme}
+            onClick={() => changeTheme(choice)}><span className={`theme-mini ${choice}`} aria-hidden="true"><i /><i /><i /></span>
+            {choice[0].toUpperCase() + choice.slice(1)}</button>)}
+        </div>
+        <div className="preference-row"><span>Interface text size</span><Select label="Text size" value={appearance.text}
+          onValue={value => changeAppearance({ ...appearance, text: value as Appearance['text'] })}
+          options={[['small', 'Small'], ['default', 'Default'], ['large', 'Large']]} /></div>
+        <div className="preference-row"><span>Workspace density</span><Select label="Density" value={appearance.density}
+          onValue={value => changeAppearance({ ...appearance, density: value as Appearance['density'] })}
+          options={[['compact', 'Compact'], ['comfortable', 'Comfortable']]} /></div>
+        <div className="preference-row"><span>Reduce animations</span><md-switch aria-label="Reduce animations"
+          selected={appearance.reduce || undefined} onClick={() => changeAppearance({ ...appearance, reduce: !appearance.reduce })} /></div>
+      </div>
+    </section>}
+    {selected === 'shortcuts' && <section className="sp-page">
+      <header className="sp-page-header"><h2>Keyboard Shortcuts</h2></header>
+      <div className="sp-card">
+        <h3>Product entry</h3><dl className="shortcuts"><dt>Add or update product</dt><dd><kbd>Ctrl</kbd> + <kbd>Enter</kbd></dd></dl>
+        <h3>Saving and finalization</h3><dl className="shortcuts"><dt>Save draft</dt><dd><kbd>Ctrl</kbd> + <kbd>S</kbd></dd>
+          <dt>Finalize and print</dt><dd><kbd>Ctrl</kbd> + <kbd>P</kbd></dd></dl>
+        <h3>Document actions</h3><dl className="shortcuts"><dt>Exit full-screen preview</dt><dd><kbd>Esc</kbd></dd>
+          {isDesktop() && <><dt>Toggle application fullscreen</dt><dd><kbd>F11</kbd></dd></>}</dl>
+      </div>
+    </section>}
+    {selected === 'about' && <section className="sp-page">
+      <header className="sp-page-header"><h2>About COUNTER-037</h2></header>
+      <div className="sp-card sp-about-card">
+        <div className="sp-about-head">
+          <span className="product-mark sp-about-mark" aria-hidden="true" />
+          <div>
+            <h3>{edition?.name ?? (mobileLink ? 'Billing Studio' : 'COUNTER-037')}</h3>
+            <p className="quiet-text">{edition?.subtitle ?? 'GST Billing Studio'} · {edition?.label ?? (mobileLink ? 'Private edition' : 'Public edition')}</p>
+          </div>
+        </div>
+        <p className="sp-about-tagline">Every bill. Every detail.</p>
+        <p className="quiet-text">Complex engineering. Simple billing.</p>
+        <dl className="sp-kv-grid">
+          <div><dt>Version</dt><dd className="sp-mono">{edition?.version ?? '0.6.0-dev'}</dd></div>
+          <div><dt>Design system</dt><dd>Soft Precision</dd></div>
+          <div><dt>Invoice template</dt><dd>GST Invoice v1.2 (A4)</dd></div>
+          <div><dt>Architecture</dt><dd>Local-first ({isProduction() ? 'Production' : 'Test environment'})</dd></div>
+        </dl>
+        <div className="sp-action-row">
+          <Button kind="outlined" onClick={() => navigate('/settings#vault')}>View storage and backups</Button>
+        </div>
+      </div>
+    </section>}
       </div></div>
   </main>;
+}
+
+function LinkedInvoiceNumbering() {
+  const [link, setLink] = useState<import('./billing').LinkedNumbering>();
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [initial, setInitial] = useState('');
+  const [padding, setPadding] = useState('3');
+  const [pad, setPad] = useState(true);
+  const [usePrefix, setUsePrefix] = useState(false);
+  const [prefix, setPrefix] = useState('');
+  const [useYear, setUseYear] = useState(false);
+  const [separator, setSeparator] = useState('-');
+  const [reason, setReason] = useState('');
+  const [initialized, setInitialized] = useState(false);
+  const [confirmation, setConfirmation] = useState<{ next: string[]; year: string; revision: number; locked: boolean; values: object }>();
+  const action = useAction();
+
+  useEffect(() => {
+    let active = true;
+    const refresh = () => void api<{ numbering: import('./billing').LinkedNumbering }>('link-status')
+      .then(value => {
+        if (!active) return;
+        const n = value.numbering;
+        setLink(n);
+        setError('');
+        if (!initialized && n.config) {
+          setInitial(String(Math.max(n.config.initial, (n.lastIssuedOrdinal ?? 0) + 1)));
+          setPadding(String(n.config.padding));
+          setPad(n.config.pad);
+          setUsePrefix(n.config.use_prefix);
+          setPrefix(n.config.prefix);
+          setUseYear(n.config.use_year);
+          setSeparator(n.config.separator);
+          setInitialized(true);
+        }
+      })
+      .catch(failure => { if (active) setError(errorMessage(failure)); });
+    refresh();
+    const timer = window.setInterval(refresh, 1500);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [initialized]);
+
+  const fy = link ? `${link.year}–${String(link.year + 1).slice(-2)}` : '—';
+  const fyShort = link ? `${String(link.year).slice(-2)}-${String(link.year + 1).slice(-2)}` : '';
+  const locked = !!link?.locked;
+  const parts = [usePrefix ? prefix.toUpperCase() : '', useYear ? fyShort : ''].filter(Boolean);
+  const head = parts.length ? parts.join(separator) + separator : '';
+  const validInitial = /^[0-9]{1,16}$/.test(initial) && BigInt(initial) > 0n;
+  const floor = Math.max(1, (link?.lastIssuedOrdinal ?? 0) + 1);
+  const previewStart = validInitial ? (BigInt(initial) > BigInt(floor) ? BigInt(initial) : BigInt(floor)) : BigInt(floor);
+  const example = Array.from({ length: 5 }, (_, idx) =>
+    head + (previewStart + BigInt(idx)).toString().padStart(pad ? Number(padding) : 1, '0')
+  ).filter(val => /^[A-Z0-9/-]{1,16}$/.test(val));
+  const payload = {
+    year: link?.year,
+    revision: link?.revision ?? 1,
+    initial: validInitial ? initial : String(floor),
+    padding: Number(padding),
+    pad,
+    use_prefix: usePrefix,
+    prefix,
+    use_year: useYear,
+    separator,
+    reason,
+  };
+
+  return <>
+    <div className="sp-card">
+      <div className="sp-next-banner">
+        <div>
+          <span className="quiet-text">
+            {link?.currentNext ? 'Verified next invoice' : link?.lastKnown ? 'Last known next invoice (unverified)' : 'Next invoice number'}
+          </span>
+          <strong className="sp-next-value">
+            {link?.currentNext ?? (link?.lastKnown ? link.lastKnown : 'Awaiting verification')}
+          </strong>
+        </div>
+        <span className={'sp-badge ' + (link?.currentNext ? 'sp-badge-connected' : 'sp-badge-waiting')}>
+          {link?.authority === 'Windows' && link?.currentNext ? 'Windows active' : link?.currentNext ? 'Verified by phone' : link?.lastKnown ? 'Unverified' : 'Offline'}
+        </span>
+      </div>
+      <dl className="sp-kv-grid">
+        <div><dt>Financial year</dt><dd>{fy}</dd></div>
+        <div><dt>Last issued this year</dt><dd className="sp-mono">{link?.lastIssued ?? 'None'}</dd></div>
+        <div><dt>Current format</dt><dd className="sp-mono">{link?.preview?.slice(0, 3).join(', ') ?? '001, 002, 003'}</dd></div>
+        <div><dt>Authorized issuer</dt><dd>{link?.authority ?? 'Windows'} (rev {link?.authorityRevision ?? 1} · config v{link?.revision ?? 1})</dd></div>
+      </dl>
+      {link?.pendingChange && <p role="status" className="sp-notice">
+        A numbering change is queued and will activate after the paired Android phone validates and commits it.
+      </p>}
+      {!link?.currentNext && link?.reason && <p className="quiet-text">{link.reason}</p>}
+    </div>
+
+    <div className="sp-card">
+      <h3>Numbering preferences</h3>
+      <div className="sp-form-grid">
+        <Field label={locked ? 'Next eligible number' : 'Starting number'} value={initial} onValue={setInitial} mode="numeric" max={16} />
+        <Select label="Number format" value={pad ? padding : 'none'} disabled={locked} onValue={value => {
+          setPad(value !== 'none'); if (value !== 'none') setPadding(value);
+        }} options={[[pad && padding === '1' ? '1' : 'none', '1, 2, 3'], ...[2, 3, 4, 5, 6].map(n =>
+          [String(n), [1, 2, 3].map(i => String(i).padStart(n, '0')).join(', ')] as SelectOption)]} />
+      </div>
+      <p className="sp-preview-line" aria-live="polite">
+        <span className="quiet-text">Upcoming sequence · </span>
+        <strong className="sp-mono">{example.join(' · ') || 'Check number and format'}</strong>
+      </p>
+      {locked && <Field label="Reconciliation reason (required only when skipping forward)" type="textarea" value={reason} onValue={setReason} max={500} />}
+
+      <details className="sp-details-inline">
+        <summary>Advanced numbering settings</summary>
+        {locked && <p className="quiet-text">Active financial year {fy} locks its prefix, year text, and digit width to protect continuity.</p>}
+        <div className="sp-form-grid">
+          <Select label="Business prefix" value={usePrefix ? 'yes' : 'no'} disabled={locked}
+            onValue={value => setUsePrefix(value === 'yes')} options={[['no', 'Hide'], ['yes', 'Show']]} />
+          {usePrefix && <Field label="Custom prefix" value={prefix} onValue={setPrefix} max={10} />}
+          <Select label="Financial year text" value={useYear ? 'yes' : 'no'} disabled={locked}
+            onValue={value => setUseYear(value === 'yes')} options={[['no', 'Hide'], ['yes', 'Show']]} />
+          {(useYear || usePrefix) && <Select label="Separator" value={separator} disabled={locked}
+            onValue={setSeparator} options={[['', 'None'], ['-', 'Hyphen'], ['/', 'Slash']]} />}
+        </div>
+      </details>
+
+      <div className="sp-action-row">
+        <Button kind="filled" disabled={action.busy || !link || !validInitial || !example.length} onClick={() => void action.run(async () => {
+          setNotice('');
+          const res = await api<{ next: string[]; year: string; revision: number; locked: boolean }>('numbering-preview', payload);
+          setConfirmation({ ...res, values: payload });
+        })}>Review and save</Button>
+      </div>
+      {notice && <p role="status" className="sp-notice">{notice}</p>}
+      {(action.error || error) && <p role="alert" className="field-error">{action.error || error}</p>}
+    </div>
+
+    {confirmation && <Dialog title="Confirm invoice numbering" close={() => setConfirmation(undefined)} actions={<>
+      <Button onClick={() => setConfirmation(undefined)} disabled={action.busy}>Cancel</Button>
+      <Button kind="filled" disabled={action.busy} onClick={() => void action.run(async () => {
+        const res = await api<{ queued?: boolean; saved?: boolean }>('numbering-save', { ...confirmation.values, confirmed: true });
+        setConfirmation(undefined);
+        setNotice(res.queued
+          ? 'Numbering change queued. It becomes active once the paired phone verifies and commits it.'
+          : 'Invoice numbering saved locally. Changes synchronize automatically with your companion.');
+        setInitialized(false);
+      })}>{link?.authorityHolder === 'phone' ? 'Confirm and queue sync' : 'Confirm and save'}</Button>
+    </>}>
+      <p>Financial year {confirmation.year} · Revision {confirmation.revision}</p>
+      <p>Next numbers · <strong className="sp-mono">{confirmation.next.join(' · ')}</strong></p>
+      <p className="quiet-text">Existing issued invoices remain immutable. Numbers are assigned only when invoices are finalized.</p>
+      {action.error && <p role="alert" className="field-error">{action.error}</p>}
+    </Dialog>}
+  </>;
 }
 
 function InvoiceNumbering() {

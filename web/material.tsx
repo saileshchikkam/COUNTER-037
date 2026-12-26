@@ -64,6 +64,12 @@ const paths = {
   reset: 'M4 11a8 8 0 1 1 1.8 6M4 4v7h7',
   close: 'm6 6 12 12M18 6 6 18',
   more: 'M5 12h.01M12 12h.01M19 12h.01',
+  info: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20Zm0-10v4m0-8h.01',
+  link: 'M10 13a5 5 0 0 0 7.07 0l2.83-2.83a5 5 0 0 0-7.07-7.07L11 4.93M14 11a5 5 0 0 0-7.07 0L4.1 13.83a5 5 0 0 0 7.07 7.07L13 19.07',
+  hash: 'M4 9h16M4 15h16M10 3 8 21M16 3l-2 18',
+  building: 'M4 21V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16M2 21h20M16 9h2a2 2 0 0 1 2 2v10M8 7h4M8 11h4M8 15h4',
+  keyboard: 'M3 6h18a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Zm4 4h.01M11 10h.01M15 10h.01M18 10h.01M7 14h10',
+  folder: 'M3 6h6l2 2h10v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6Z',
 } as const;
 
 export type IconName = keyof typeof paths;
@@ -117,7 +123,7 @@ function useValue<T extends HTMLElement & { value: string }>(
 
 export function Field({ label, value, onValue, id, type = 'text', disabled, readOnly, error, max, mode, rows, className, controls, activeOption }: {
   label: string; value: string; onValue?: (value: string) => void; id?: string;
-  type?: 'text' | 'textarea' | 'date' | 'search'; disabled?: boolean; readOnly?: boolean;
+  type?: 'text' | 'textarea' | 'date' | 'search' | 'password'; disabled?: boolean; readOnly?: boolean;
   error?: string; max?: number; mode?: 'decimal' | 'numeric' | 'tel'; className?: string;
   controls?: string; activeOption?: string;
   rows?: number;
@@ -160,12 +166,12 @@ export function Field({ label, value, onValue, id, type = 'text', disabled, read
 }
 
 export type SelectOption = [key: string, label: string, display?: string];
-export function Select({ label, value, onValue, options, disabled, id }: {
+export function Select({ label, value, onValue, options, disabled, id, className }: {
   label: string; value: string; onValue: (value: string) => void; options: SelectOption[];
-  disabled?: boolean; id?: string;
+  disabled?: boolean; id?: string; className?: string;
 }) {
   const ref = useValue<HTMLElementTagNameMap['md-outlined-select']>(value, 'change', onValue);
-  return <md-outlined-select ref={ref} label={label} id={id} disabled={disabled || undefined}>
+  return <md-outlined-select ref={ref} class={className} label={label} id={id} disabled={disabled || undefined}>
     {options.map(([key, name, display]) => <md-select-option key={key} value={key}
       display-text={display} selected={key === value || undefined}>
       <span slot="headline">{name}</span>

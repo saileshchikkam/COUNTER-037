@@ -9,6 +9,7 @@ import json
 from hashlib import sha256
 
 from .domain import customer_type, require
+from .branding import is_private
 from .documents import day_label
 from .invoice_book import gst_breakdown, invoice_rows, month_records, summary
 
@@ -141,8 +142,9 @@ def workbook(store, data):
                 tab.set_row(row, 22)
                 tab.write_blank(row, 0, None, subtitle)
                 tab.merge_range(row, 1, row, len(columns) - 1, value, banner if row == 0 else subtitle)
-            tab.insert_image(0, 0, 'ganesha.png', {'image_data': BytesIO(logo), 'x_offset': 10, 'y_offset': 8, 'object_position': 1,
-                                                      'description': 'Ganesha mark'})
+            mark_file, mark_desc = ('ganesha.png', 'Ganesha mark') if is_private() else ('counter-mark.png', 'COUNTER-037 mark')
+            tab.insert_image(0, 0, mark_file, {'image_data': BytesIO(logo), 'x_offset': 10, 'y_offset': 8, 'object_position': 1,
+                                                 'description': mark_desc})
             tab.write_row(4, 0, ['Issued invoices', 'Gross sales', 'Taxable value', 'Included GST'], header)
             tab.write_number(5, 0, totals['count'])
             for col, value in enumerate(amounts(totals, 'gross', 'taxable', 'tax'), 1):

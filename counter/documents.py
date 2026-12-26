@@ -15,10 +15,50 @@ from .storage import file_hash, publish_new
 
 
 READABLE_LAYOUTS = (False, True, 'rc1')
+WINDOWS_RESERVED_NAMES = frozenset(
+    {'CON', 'PRN', 'AUX', 'NUL', *(f'COM{i}' for i in range(1, 10)), *(f'LPT{i}' for i in range(1, 10))}
+)
 
 
 def day_label(day):
     return f'{day.day:02d} {month_name[day.month]} {day.year}'
+
+
+def sanitize_customer_filename(raw_name: str, *, max_len: int = 72) -> str:
+    """Sanitize a customer snapshot name for safe cross-platform PDF filenames."""
+    cleaned = unicodedata.normalize('NFC', raw_name or '')
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', ' ', cleaned)
+    cleaned = ''.join(c for c in cleaned if unicodedata.category(c) != 'Cf')
+    while '..' in cleaned:
+        cleaned = cleaned.replace('..', ' ')
+    cleaned = ' '.join(cleaned.split())
+    cleaned = cleaned.strip(' .-_')
+    if not cleaned:
+        return 'Cash Customer'
+    if len(cleaned) > max_len:
+        cleaned = cleaned[:max_len].strip(' .-_')
+    if not cleaned:
+        return 'Cash Customer'
+    head, dot, tail = cleaned.partition('.')
+    if head.strip().upper() in WINDOWS_RESERVED_NAMES:
+        cleaned = f'{head}_{dot}{tail}'
+    return cleaned
+
+
+def customer_first_pdf_name(invoice: dict, *, include_name: bool = True) -> str:
+    """Build canonical `<Customer Name>-<Invoice Number>-<DD-MM-YYYY>.pdf` (or `Invoice-...` when private)."""
+    number = str(invoice.get('display_number') or invoice['number']).strip()
+    require(re.fullmatch(r'[A-Z0-9/-]{1,32}', number), 'The invoice identifier cannot be used in the archive.')
+    safe_number = number.replace('/', '_')
+    issued = date.fromisoformat(invoice['date'])
+    day_str = f'{issued.day:02d}-{issued.month:02d}-{issued.year:04d}'
+    if not include_name:
+        return f'Invoice-{safe_number}-{day_str}.pdf'
+    suffix = f'-{safe_number}-{day_str}.pdf'
+    max_customer = max(16, min(72, 128 - len(suffix)))
+    party_name = ((invoice.get('party') or {}).get('name') or '')
+    customer = sanitize_customer_filename(party_name, max_len=max_customer)
+    return f'{customer}{suffix}'
 
 
 class Documents:
@@ -50,9 +90,14 @@ class Documents:
     def invoice_folder(self, value, *, day=False, create=False):
         return self.calendar_folder(value, 'Invoice PDFs', day=day, create=create)
 
-    def pdf_path(self, invoice, *, create=False, include_name=False, legacy=False):
+    def pdf_path(self, invoice, *, create=False, include_name=False, legacy=False, customer_first=False):
         number = invoice['number']
         require(re.fullmatch(r'[A-Z0-9/-]{1,32}', number), 'The invoice identifier cannot be used in the archive.')
+        if customer_first and not legacy:
+            folder = self.invoice_folder(invoice['date'], day=True, create=create)
+            path = folder / customer_first_pdf_name(invoice, include_name=include_name)
+            require(path.resolve() == path, 'The readable PDF path is redirected.')
+            return path
         name = unicodedata.normalize('NFC', invoice.get('party', {}).get('name', '')) if include_name else ''
         name = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', ' ', name)
         name = ''.join(c for c in name if unicodedata.category(c) != 'Cf')
@@ -109,13 +154,13 @@ class Documents:
                 conflicts += 1
         return checked, conflicts
 
-    def pdf(self, invoice, source, *, include_name=True):
+    def pdf(self, invoice, source, *, include_name=True, customer_first=False):
         checksum = invoice['document']['checksum']
-        path = self.pdf_path(invoice, create=True, include_name=include_name)
+        path = self.pdf_path(invoice, create=True, include_name=include_name, customer_first=customer_first)
         with source.open('rb') as stream:
             self.copy(path, checksum, lambda output: shutil.copyfileobj(stream, output))
         if not include_name:
-            named = self.pdf_path(invoice, include_name=True)
+            named = self.pdf_path(invoice, include_name=True, customer_first=customer_first)
             if named != path and named.is_file():
                 require(file_hash(named) == checksum, 'A named PDF differs from the verified original. Review it before removing the name.')
                 named.unlink()

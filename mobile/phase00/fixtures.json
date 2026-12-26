@@ -1,0 +1,7 @@
+[
+  {"items":[["1","105",5]],"interstate":false,"expected":{"gross":"10500","taxable":"10000","tax":"500","cgst":"250","sgst":"250","igst":null}},
+  {"items":[["1","118",18]],"interstate":false,"expected":{"gross":"11800","taxable":"10000","tax":"1800","cgst":"900","sgst":"900","igst":null}},
+  {"items":[["1","105",5],["1","118",18]],"interstate":true,"expected":{"gross":"22300","taxable":"20000","tax":"2300","cgst":null,"sgst":null,"igst":"2300"}},
+  {"items":[["1","0.11",5]],"interstate":false,"expected":{"gross":"11","taxable":"10","tax":"1","cgst":"1","sgst":"0","igst":null}},
+  {"items":[["999999","99999999",18]],"interstate":true}
+]

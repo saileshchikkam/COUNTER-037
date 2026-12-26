@@ -13,7 +13,7 @@ from PySide6.QtPdf import QPdfDocument
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from counter.document import Document, export_pdf
+from counter.renderer import Document, export_pdf
 from counter.domain import new_draft
 from counter.printing import NO_PRINTER, PRINT_ERROR
 from counter.storage import Store
