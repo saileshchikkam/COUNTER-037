@@ -52,6 +52,23 @@ export const synchronizationState = (state: ConnectionStatus | undefined, refres
 };
 export const synchronizationLabel = (state: ConnectionStatus | undefined, refreshing:boolean) =>
   synchronizationState(state, refreshing).label;
+export const itemCountLabel = (count: number) => `${count} ${count === 1 ? 'item' : 'items'}`;
+export const fiscalYearForDate = (value: string) => {
+  const match = /^(\d{4})-(\d{2})-\d{2}$/.exec(value);
+  if (!match) return null;
+  const year = Number(match[1]);
+  return Number(match[2]) < 4 ? year - 1 : year;
+};
+export const draftDateIssue = (draftDate: string, businessDay: string) => {
+  if (!draftDate || !businessDay) return '';
+  if (draftDate > businessDay) return `Invoice date is after today (${readableDate(businessDay)}).`;
+  const draftFy = fiscalYearForDate(draftDate);
+  const currentFy = fiscalYearForDate(businessDay);
+  if (draftFy !== null && currentFy !== null && draftFy < currentFy) {
+    return `Draft belongs to earlier FY ${financialYear(draftFy)}. Update date to ${readableDate(businessDay)} before finalizing.`;
+  }
+  return '';
+};
 export const activeDestination = (screen: string, origin: string): string => {
   if (['Invoice','Invoices'].includes(screen)) return 'Invoices';
   if (['Billing','Preview'].includes(screen)) return 'Billing';

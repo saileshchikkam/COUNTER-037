@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {financialYear, monthLabel, readableDate, currency, activeDestination, gstRates, bottomClearance, synchronizationLabel} from './presentation.ts';
+import {financialYear, monthLabel, readableDate, currency, activeDestination, gstRates, bottomClearance, synchronizationLabel, itemCountLabel, draftDateIssue} from './presentation.ts';
 assert.equal(financialYear(2026), '2026\u201327');
 assert.equal(monthLabel('2026-12'), 'Dec 2026');
 assert.equal(readableDate('2026-12-24'), '24 Dec 2026');
@@ -49,3 +49,10 @@ assert.equal(synchronizationLabel({paired:true,connected:true,conflictCount:1},f
 assert.equal(synchronizationLabel({paired:true,connected:true,recoveryRestriction:true},false),'Connected · Recovery review required');
 assert.equal(synchronizationLabel({paired:true,connected:false,connectionError:'Authentication failed'},false),'Connection failed');
 assert.equal(synchronizationLabel({paired:true,connected:true,syncError:'Interrupted'},false),'Connected · Synchronization interrupted');
+assert.equal(itemCountLabel(0),'0 items');
+assert.equal(itemCountLabel(1),'1 item');
+assert.equal(itemCountLabel(2),'2 items');
+assert.equal(draftDateIssue('2026-12-27','2026-12-28'),'');
+assert.ok(draftDateIssue('2026-03-31','2026-12-28').includes('2025'));
+assert.ok(draftDateIssue('2026-12-29','2026-12-28').includes('after today'));
+console.log('PASS: itemCountLabel and FY draftDateIssue checks');

@@ -55,9 +55,27 @@ internal class PilotLedger(
         Reading(System.currentTimeMillis(), SystemClock.elapsedRealtime(),
             Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1))
     },
-    private val keys: PilotKeys = PilotKeys(),
-    databaseName: String = BuildConfig.DB_NAME,
-) : SQLiteOpenHelper(context, databaseName, null, 4) {
+    keys: PilotKeys? = null,
+    databaseName: String? = null,
+    private val productionScope: ProductionScope? = ProductionScope.configured(),
+) : SQLiteOpenHelper(context, databaseName ?: if (productionScope == null) BuildConfig.DB_NAME else BuildConfig.DB_NAME + ".production", null, 4) {
+    val productionMode = productionScope != null
+    private val keys = keys ?: PilotKeys(if (productionMode) "counter-mobile-production-1" else "counter-mobile-pilot")
+    private val allowStandalone = BuildConfig.ALLOW_STANDALONE_PROFILE || productionMode
+
+    init {
+        check(!productionMode || (databaseName != BuildConfig.DB_NAME && this.keys.namespace.startsWith("counter-mobile-production-"))) {
+            "Production billing requires a separate ledger and protected key namespace."
+        }
+    }
+
+    override fun onOpen(db: SQLiteDatabase) {
+        super.onOpen(db)
+        val stored = saved(db, "billing-environment") ?: "candidate"
+        check(stored == if (productionMode) "production" else "candidate") {
+            "The ledger belongs to a different billing environment. Preserve its records."
+        }
+    }
     private data class State(
         val enrollment: Enrollment, val fence: String, val tag: String, val seed: Long, val ack: Long,
         val reading: Reading, val catalogue: Long,
@@ -88,6 +106,7 @@ internal class PilotLedger(
             record TEXT NOT NULL,UNIQUE(year,ordinal))""")
         createLibraryTables(db)
         createAuthorityV2Tables(db)
+        writeValue(db, "billing-environment", if (productionMode) "production" else "candidate")
     }
 
     private fun createBillingTables(db: SQLiteDatabase) {
@@ -152,7 +171,7 @@ internal class PilotLedger(
     }
 
     private fun activeProfile(db: SQLiteDatabase): JSONObject =
-        saved(db, "business-profile")?.let(::JSONObject) ?: BillRules.profile()
+        saved(db, "business-profile")?.let(::JSONObject) ?: if (productionMode) BillRules.emptyProfile(true) else BillRules.profile()
 
     private fun profileRevision(db: SQLiteDatabase): Long =
         saved(db, "business-profile-revision")?.toLong()
@@ -224,7 +243,46 @@ internal class PilotLedger(
         writeValue(db, "appearance", mode)
     }
 
-    fun freshBill() = saveBill(newBill().toString())
+    fun freshBill() = write { db ->
+        db.execSQL("DELETE FROM mobile_billing WHERE key LIKE 'draft:%' AND NOT ($meaningfulDraft)")
+        val blank = newBill()
+        writeValue(db, "draft:" + blank.getString("id"), blank.toString())
+        writeValue(db, "draft", blank.toString())
+    }
+
+    fun recoveryInvoices(): List<String> {
+        val db = readableDatabase
+        val local = requireState(db)
+        check(standaloneAuthority(db, local)) { "For a linked phone, synchronize and create recovery copies in Windows Data Vault." }
+        validateFence(db, local)
+        return db.rawQuery("SELECT id FROM invoices WHERE json_extract(record,'$.billing')=2 ORDER BY cursor", null)
+            .use { rows -> buildList { while (rows.moveToNext()) add(rows.getString(0)) } }
+    }
+
+    fun recoverySnapshot(destination: java.io.File) {
+        recoveryInvoices()
+        check(!destination.exists())
+        // SQLite creates a consistent standalone file including WAL-committed records.
+        writableDatabase.execSQL("VACUUM INTO ?", arrayOf(destination.absolutePath))
+    }
+
+    fun hasInvoice(id: String): Boolean = readableDatabase.rawQuery(
+        "SELECT 1 FROM invoices WHERE id=?", arrayOf(id)
+    ).use { it.moveToFirst() }
+
+    fun deleteDraft(id: String) = write { db ->
+        require(UUID.fromString(id).toString() == id) { "Invalid draft ID." }
+        check(!db.rawQuery("SELECT 1 FROM invoices WHERE id=?", arrayOf(id)).use { it.moveToFirst() }) {
+            "Issued invoices cannot be deleted."
+        }
+        db.execSQL("DELETE FROM mobile_billing WHERE key=?", arrayOf("draft:" + id))
+        if (saved(db, "draft")?.let(::JSONObject)?.optString("id") == id) {
+            val next = blankBill(db)
+            writeValue(db, "draft", next.toString())
+            writeValue(db, "draft:" + next.getString("id"), next.toString())
+            writeValue(db, "retired-draft", id)
+        }
+    }
 
     fun resumeBill(id: String) = write { db ->
         require(UUID.fromString(id).toString() == id) { "Invalid draft ID." }
@@ -325,17 +383,20 @@ internal class PilotLedger(
     fun businessDay(): String = readClock().day().toString()
 
     fun beginEnrollment(endpoint: Endpoint): Enrollment = write { db ->
+        check(!productionMode) { "This reviewed production scope permits standalone billing only. Desktop Link requires separate production qualification." }
         val existing = state(db)
         if (existing != null) {
             if (!existing.enrollment.ready && existing.enrollment.endpoint.pin.isEmpty()) {
                 val (cursor, _) = validateFence(db, existing)
                 val localCatalog = db.rawQuery("SELECT 1 FROM mobile_catalog WHERE pending=0 LIMIT 1", null)
                     .use { it.moveToFirst() }
-                check(cursor == 0L && !localCatalog && saved(db, "standalone-mode") == "1") {
+                check(cursor == 0L && !localCatalog &&
+                    (saved(db, "standalone-mode") == "1" || saved(db, "public-setup-unenrolled") == "1")) {
                     "This phone already has standalone billing history. Preserve it and arrange explicit reconciliation before pairing."
                 }
                 db.execSQL("UPDATE authority SET host=?,port=?,pin=? WHERE id=1",
                     arrayOf<Any>(endpoint.host, endpoint.port, endpoint.pin))
+                writeValue(db, "public-setup-unenrolled", "0")
                 return@write existing.enrollment.copy(endpoint = endpoint)
             }
             check(!existing.enrollment.ready && existing.enrollment.endpoint.pin == endpoint.pin) {
@@ -352,6 +413,22 @@ internal class PilotLedger(
         db.execSQL("INSERT INTO authority VALUES(1,?,?,?,?,0,?,?,1,0,0,0,-1,1)",
             arrayOf<Any>(epoch, endpoint.host, endpoint.port, endpoint.pin, fence, keys.tag(fence, epoch, 0, ZERO)))
         Enrollment(epoch, endpoint, false)
+    }
+
+    fun restoreRejectedInitialEnrollment(attempted: Endpoint) = write { db ->
+        val local = requireState(db)
+        val auth = authorityState(db)
+        val (cursor, _) = validateFence(db, local)
+        val standalone = saved(db, "standalone-mode") == "1"
+        check(BuildConfig.ALLOW_STANDALONE_PROFILE && !local.enrollment.ready &&
+            local.enrollment.endpoint == attempted && auth.holder == "phone" &&
+            auth.grantId == (if (standalone) "android-standalone" else "legacy-v1") &&
+            auth.pendingTarget.isEmpty() && cursor == 0L &&
+            !db.rawQuery("SELECT 1 FROM mobile_catalog LIMIT 1", null).use { it.moveToFirst() }) {
+            "The pairing checkpoint requires explicit recovery."
+        }
+        db.execSQL("UPDATE authority SET host='',port=0,pin='' WHERE id=1")
+        writeValue(db, "public-setup-unenrolled", if (standalone) "0" else "1")
     }
 
     fun finishEnrollment(reply: JSONObject, desktopPublicKey: String = "") = write { db ->
@@ -374,14 +451,25 @@ internal class PilotLedger(
     }
 
     fun activateStandalone() = write { db ->
-        require(BuildConfig.ALLOW_STANDALONE_PROFILE) { "Standalone setup is available only in the public edition." }
+        require(allowStandalone) { "Standalone setup is unavailable for this billing environment." }
         val existing = state(db)
         if (existing != null) {
             check(!existing.enrollment.ready && existing.enrollment.endpoint.pin.isEmpty()) {
                 "This phone is already linked with Desktop Link."
             }
-            validateFence(db, existing)
-            check(standaloneAuthority(db, existing)) { "The standalone authority requires explicit recovery." }
+            val (cursor, _) = validateFence(db, existing)
+            if (standaloneAuthority(db, existing)) return@write
+            check(saved(db, "public-setup-unenrolled") == "1" && cursor == 0L &&
+                !db.rawQuery("SELECT 1 FROM mobile_catalog LIMIT 1", null).use { it.moveToFirst() }) {
+                "The standalone authority requires explicit recovery."
+            }
+            val clock = readClock()
+            db.execSQL("UPDATE authority SET utc=?,uptime=?,boot=? WHERE id=1",
+                arrayOf<Any>(clock.utc, clock.uptime, clock.boot))
+            db.execSQL("INSERT OR REPLACE INTO authority_state VALUES(1,'phone',1,'android-standalone','','','')")
+            writeValue(db, "public-setup-unenrolled", "0")
+            writeValue(db, "standalone-mode", "1")
+            writeValue(db, "billing", "2")
             return@write
         }
         val clock = readClock()
@@ -397,14 +485,18 @@ internal class PilotLedger(
     }
 
     fun saveStandaloneProfile(raw: String) = write { db ->
-        require(BuildConfig.ALLOW_STANDALONE_PROFILE) { "Business Profile editing belongs on Desktop for this edition." }
+        require(allowStandalone) { "Business Profile editing belongs on Desktop for this edition." }
         val local = state(db)
         if (local?.enrollment?.ready == true) {
             error("Business Profile is managed from Desktop once paired with Desktop Link.")
         }
         val parsed = JSONObject(raw)
-        if (!parsed.has("series") || parsed.optString("series").isEmpty()) parsed.put("series", "TST")
-        val validated = BillRules.validatedProfile(parsed)
+        if (!parsed.has("series") || parsed.optString("series").isEmpty()) parsed.put("series", if (productionMode) "INV" else "TST")
+        val validated = BillRules.validatedProfile(parsed, productionMode)
+        productionScope?.let {
+            require(it.approves(validated)) { "This supplier has no reviewed production approval." }
+            writeValue(db, "production-activation", "")
+        }
         val nextRev = if (saved(db, "business-profile") == null) 1L else profileRevision(db) + 1L
         writeValue(db, "business-profile", validated.toString())
         writeValue(db, "business-profile-revision", nextRev.toString())
@@ -417,7 +509,7 @@ internal class PilotLedger(
     }
 
     fun setReadableCustomerNames(enabled: Boolean) = write { db ->
-        require(BuildConfig.ALLOW_STANDALONE_PROFILE) { "Filename preferences synchronize from Desktop in this edition." }
+        require(allowStandalone) { "Filename preferences synchronize from Desktop in this edition." }
         val local = state(db)
         check(local == null || !local.enrollment.ready || authorityState(db).holder == "phone") {
             "Change filename preferences on Desktop when Desktop is linked."
@@ -428,6 +520,7 @@ internal class PilotLedger(
     fun quarantine() = keys.quarantine()
 
     fun issueLocal(): JSONObject {
+        check(!productionMode) { "Production invoices require complete financial details." }
         val (id, day) = write { db ->
             db.rawQuery("SELECT uuid,day FROM local_intent", null).use { row ->
                 if (row.moveToFirst()) return@write row.getString(0) to row.getString(1)
@@ -451,8 +544,19 @@ internal class PilotLedger(
     fun publicKey(): String = keys.publicKey()
     fun sign(payload: ByteArray): String = keys.sign(payload)
 
-    private fun activeNumbering(db: SQLiteDatabase, year: Int): JSONObject =
-        saved(db, "numbering-config:$year")?.let(::JSONObject) ?: defaultNumberingConfig(year)
+    private fun activeNumbering(db: SQLiteDatabase, year: Int): JSONObject {
+        saved(db, "numbering-config:$year")?.let { return JSONObject(it) }
+        val scope = productionScope ?: return defaultNumberingConfig(year)
+        if (year <= scope.firstYear) return defaultNumberingConfig(year)
+        val original = saved(db, "numbering-config:${scope.firstYear}")?.let(::JSONObject)
+            ?: defaultNumberingConfig(scope.firstYear)
+        val prefix = original.optString("prefix", "").takeIf { original.optBoolean("use_prefix") && it.isNotEmpty() }
+        val yearLabel = fyLabel(year).takeIf { original.optBoolean("use_year") }
+        val separator = original.optString("separator", "-")
+        val parts = listOfNotNull(prefix, yearLabel)
+        return original.put("year", year).put("initial", 1L).put("revision", 1).put("reason", "")
+            .put("head", if (parts.isEmpty()) "" else parts.joinToString(separator) + separator)
+    }
 
     private fun lastOrdinalForYear(db: SQLiteDatabase, year: Int): Long =
         db.rawQuery("SELECT max(ordinal) FROM invoices WHERE year=?", arrayOf(year.toString()))
@@ -565,6 +669,30 @@ internal class PilotLedger(
         db.execSQL("UPDATE authority_state SET pending_target=? WHERE id=1", arrayOf(target))
     }
 
+    private fun productionActive(db: SQLiteDatabase): Boolean {
+        val scope = productionScope ?: return false
+        return scope.approves(activeProfile(db)) && saved(db, "production-activation") == scope.approvalId
+    }
+
+    fun activateProduction(confirmed: Boolean) = write { db ->
+        val scope = checkNotNull(productionScope) { "Production approval is not configured." }
+        require(confirmed && scope.approves(activeProfile(db))) { "Confirm the reviewed production business and numbering scope." }
+        val local = requireState(db)
+        check(standaloneAuthority(db, local) && !hasConflicts(db))
+        val (cursor, _) = validateFence(db, local)
+        requireRunningClock(db, local, readClock())
+        val year = fiscalYear(readClock().day())
+        require(year >= scope.firstYear && (cursor > 0L || year == scope.firstYear)) {
+            "Reconcile the approved starting financial year before first production issuance."
+        }
+        val config = activeNumbering(db, scope.firstYear)
+        require(config.optLong("initial", 1L) == scope.firstOrdinal &&
+            formatInvoiceNumber(scope.firstOrdinal, config) == scope.firstNumber) {
+            "Confirm the reviewed starting invoice number and format in Invoice Settings."
+        }
+        writeValue(db, "production-activation", scope.approvalId)
+    }
+
     fun saveNumbering(raw: String): JSONObject = write { db ->
         val request = JSONObject(raw)
         require(request.optBoolean("confirmed", false)) { "Confirm the numbering review before saving." }
@@ -577,6 +705,13 @@ internal class PilotLedger(
         require(expectedRev == active.optInt("revision", 1)) { "The numbering configuration changed. Refresh and try again." }
         val lastOrd = lastOrdinalForYear(db, year)
         val updated = validateNumberingConfig(year, request, active, lastOrd)
+        productionScope?.let { scope ->
+            check(!productionActive(db) && lastOrd == 0L && year == scope.firstYear &&
+                updated.optLong("initial") == scope.firstOrdinal &&
+                formatInvoiceNumber(scope.firstOrdinal, updated) == scope.firstNumber) {
+                "This numbering change requires a separate reviewed production scope."
+            }
+        }
         writeValue(db, "numbering-config:$year", updated.toString())
         updated
     }
@@ -1005,7 +1140,7 @@ internal class PilotLedger(
             }
         }
         val auth = authorityState(db)
-        check(local.enrollment.ready || (BuildConfig.ALLOW_STANDALONE_PROFILE &&
+        check(local.enrollment.ready || (allowStandalone &&
             local.enrollment.endpoint.pin.isEmpty() && saved(db, "standalone-mode") == "1")) {
             "Finish the pending trusted enrollment before issuing invoices."
         }
@@ -1021,17 +1156,26 @@ internal class PilotLedger(
         }
         val year = fiscalYear(day)
         val numCfg = activeNumbering(db, year)
+        productionScope?.let { scope ->
+            check(source == "phone" && standaloneAuthority(db, local) && productionActive(db)) {
+                "Complete reviewed standalone production activation before issuing."
+            }
+            check(year >= scope.firstYear && (cursor > 0L || year == scope.firstYear)) {
+                "Reconcile the approved starting financial year before first production issuance."
+            }
+            scope.checkBill(checkNotNull(bill) { "Production invoices require financial details." })
+        }
         val ordinal = next(db, local, year)
         db.execSQL("""INSERT INTO fiscal VALUES(?,?) ON CONFLICT(year) DO UPDATE SET next_ordinal=excluded.next_ordinal""",
             arrayOf<Any>(year, ordinal + 1L))
         val receipt = JSONObject().put("cursor", cursor + 1).put("id", id)
             .put("previous", digest).put("year", year).put("number", formatInvoiceNumber(ordinal, numCfg)).put("ordinal", ordinal)
             .put("date", day.toString()).put("issuedAt", Instant.ofEpochMilli(clock.utc).toString())
-            .put("source", source).put("synthetic", true).put("grossPaise", 11800).put("taxPaise", 1800)
+            .put("source", source).put("synthetic", !productionMode).put("grossPaise", 11800).put("taxPaise", 1800)
             .put("product", "Example product " + local.catalogue).put("customer", "Example customer " + local.catalogue)
         if (bill != null) {
             receipt.put("billing", 2).put("draft", bill.draft).put("profile", bill.profile).put("profileRevision", bill.profileRevision)
-                .put("calculationVersion", BillRules.ENGINE).put("templateVersion", BillRules.TEMPLATE)
+                .put("calculationVersion", BillRules.ENGINE).put("templateVersion", if (productionMode) BillRules.PRODUCTION_TEMPLATE else BillRules.TEMPLATE)
                 .put("result", bill.result).put("words", bill.words)
                 .put("grossPaise", bill.result.getJSONObject("totals").getString("gross"))
                 .put("taxPaise", bill.result.getJSONObject("totals").getString("tax"))
@@ -1149,19 +1293,25 @@ internal class PilotLedger(
         val isStandalone = local != null && standaloneAuthority(db, local)
         status.put("confirmDateRequired", isStandalone && local != null && local.reading.boot >= 0 &&
             clock.boot > local.reading.boot && clock.utc >= local.reading.utc)
-        val profileConfigured = BuildConfig.EDITION_ID != "public" || saved(db, "business-profile") != null
+        val profileConfigured = (!productionMode && BuildConfig.EDITION_ID != "public") || saved(db, "business-profile") != null
         status.put("edition", BuildConfig.EDITION_ID)
+            .put("production", productionMode)
+            .put("productionApprovalStatus", if (!productionMode) "candidate" else if (!profileConfigured) "setup" else if (productionActive(db)) "active" else "activation-required")
+            .put("approvedStartingNumber", productionScope?.firstNumber ?: JSONObject.NULL)
             .put("standalone", isStandalone)
-            .put("setupRequired", BuildConfig.ALLOW_STANDALONE_PROFILE && local == null)
+            .put("setupRequired", allowStandalone && (local == null ||
+                (local.enrollment.endpoint.pin.isEmpty() && saved(db, "public-setup-unenrolled") == "1")))
             .put("profileConfigured", profileConfigured)
-            .put("allowStandaloneProfile", BuildConfig.ALLOW_STANDALONE_PROFILE)
+            .put("allowStandaloneProfile", allowStandalone)
         status.put("authorityHolder", auth?.holder ?: "desktop")
             .put("authorityLabel", if (isStandalone) "Phone (Standalone)" else if (auth?.holder == "desktop") "Windows" else "Phone")
             .put("authorityRevision", auth?.revision ?: 0L)
             .put("pendingTarget", auth?.pendingTarget ?: "")
             .put("conflictCount", conflictCount)
         if (local == null) return status.put("ready", false).put("reason",
-            if (BuildConfig.EDITION_ID == "public") "Choose standalone billing or pair with Desktop Link." else "Pair with the authorized desktop.")
+            if (productionMode) "Complete the approved standalone business setup."
+            else if (BuildConfig.EDITION_ID == "public") "Choose standalone billing or pair with Desktop Link."
+            else "Pair with the authorized desktop.")
         var cursor = 0L
         try {
             cursor = validateFence(db, local).first
@@ -1176,6 +1326,8 @@ internal class PilotLedger(
                 status.put("ready", false).put("reason", "Finish the pending trusted enrollment before issuing invoices.")
             } else if (!profileConfigured) {
                 status.put("ready", false).put("reason", "Complete your Business Profile before issuing invoices.")
+            } else if (productionMode && !productionActive(db)) {
+                status.put("ready", false).put("reason", "Complete reviewed production activation before issuing.")
             } else if (auth?.holder != "phone") {
                 status.put("ready", false).put("reason", "Windows holds active billing authority. Save drafts offline or switch billing to this phone while connected.")
             } else {
@@ -1204,7 +1356,7 @@ internal class PilotLedger(
 
     private fun documentStatus(db: SQLiteDatabase, row: JSONObject): String {
         val id = row.getString("id")
-        if (Originals(context).present(id)) return "cached"
+        if (Originals(context, productionMode).present(id)) return "cached"
         if (row.optString("originalSource") == "android-v1") return "retry"
         return if (db.rawQuery("SELECT 1 FROM mobile_archive WHERE id=?", arrayOf(id)).use { it.moveToFirst() }) "ready" else "pending"
     }
@@ -1315,7 +1467,7 @@ internal class PilotLedger(
     }
 
     private fun standaloneAuthority(db: SQLiteDatabase, local: State): Boolean {
-        if (!BuildConfig.ALLOW_STANDALONE_PROFILE || local.enrollment.ready ||
+        if (!allowStandalone || local.enrollment.ready ||
             local.enrollment.endpoint.pin.isNotEmpty() || saved(db, "standalone-mode") != "1") return false
         val authority = authorityState(db)
         return authority.holder == "phone" && authority.grantId == "android-standalone" &&

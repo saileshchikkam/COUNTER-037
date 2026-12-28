@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { createRoot } from 'react-dom/client';
-import { api, FinancialRevision, download, emptyEntry, errorMessage, isDesktop, isIssued, isProduction, money, openPrintable, useDraft } from './billing';
+import { api, FinancialRevision, download, emptyEntry, errorMessage, isDesktop, isIssued, isProduction, mode, money, openPrintable, useDraft } from './billing';
 import type { Notification, Draft, Initial, Invoice, Issued, Item, LinkedNumbering, Preview as Page, Profile, Result, Theme } from './billing';
 import { Button, Dialog, Field, IconButton, Select } from './material';
 import type { SelectOption } from './material';
@@ -481,13 +481,8 @@ function Studio({ initial }: { initial: Initial }) {
   };
   const finalize = () => void run(async () => {
     if (draftPending || !await draft.save(true)) return;
-    if (initial.mobileLink && authorityHolder === 'phone' && currentProposal?.linked?.dateMismatch) {
-      report(Error('Update the draft to today’s date and review it first.'));
-      close();
-      return;
-    }
     const submittedId = activeDraft().id;
-    setFinalizingPhase('Finalizing invoice.');
+    setFinalizingPhase(initial.mobileLink && authorityHolder === 'phone' ? 'Synchronizing and finalizing invoice…' : 'Finalizing invoice.');
     try {
       const response = await api<{ record?: Issued; pending?: boolean; warning?: string; local?: boolean }>('finalize', {
         ...activeDraft(), saved_revision: draft.savedRevision(),
@@ -598,7 +593,7 @@ function Studio({ initial }: { initial: Initial }) {
     <header className="app-header chrome">
       <div className="brand">
         <span className="product-mark" aria-hidden="true" />
-        <div className="brand-text"><strong>{initial.edition?.name || profile.name || 'COUNTER-037'}</strong>{!isProduction() && <small className="environment-label">Development</small>}</div>
+        <div className="brand-text"><strong>{initial.edition?.name || profile.name || 'COUNTER-037'}</strong>{!isProduction() && <small className="environment-label">{mode() === 'candidate' ? 'Candidate' : 'Development'}</small>}</div>
       </div>
       <div className="header-end"><nav aria-label="Billing navigation" className="main-nav">
         {nav.map(([target, label]) => (target === path || (target === '/invoice-book' && route))
@@ -642,9 +637,10 @@ function Studio({ initial }: { initial: Initial }) {
           : authorityHolder === 'desktop' ? (currentProposal?.number
             ? 'Ready to finalize on Windows.'
             : currentProposal?.reason ?? 'Checking local invoice sequence.')
-          : currentProposal?.linked?.dateMismatch ? 'Current business-date sequence shown. Update the saved draft before finalizing.'
+          : currentProposal?.linked?.dateMismatch ? 'Current business-date sequence shown. Review the date before finalizing.'
+          : phoneConnected ? 'Connected · ready to finalize on Windows.'
           : currentProposal?.number ? 'Verified phone sequence.'
-          : currentProposal?.reason ?? 'Phone currently holds billing authority. Save draft offline or switch billing in Desktop Link.' : undefined}
+          : 'Phone holds offline billing authority. Connect COUNTER Mobile to finalize, or save draft locally.' : undefined}
         openNumbering={()=>openPage('/settings#numbering')}
         supplierState={profile.state} states={supplyStates} result={issued ? record.result : page?.result} busy={busy || draftPending} error={entryError}
         addressWarning={page?.address_warning} update={update}
@@ -706,14 +702,16 @@ function Studio({ initial }: { initial: Initial }) {
     </>}><p>Save this draft to reopen it later, or discard it and begin a new invoice.</p></Dialog>}
     {modal?.type === 'issue' && <Dialog title={isProduction() || initial.mobileLink ? 'Finalize invoice?' : 'Finalize test invoice?'} close={close} actions={<>
       <Button onClick={close} disabled={busy}>Cancel</Button>
-      <Button kind="filled" onClick={finalize} disabled={busy || draftPending || (!!initial.mobileLink && authorityHolder === 'phone' && !currentProposal?.linked?.currentNext && !currentProposal?.linked?.lastKnown)}>{isProduction() || initial.mobileLink ? 'Finalize invoice' : isDesktop() ? 'Finalize and print' : preferences.auto_pdf ? 'Finalize and export' : 'Finalize invoice'}</Button>
+      <Button kind="filled" onClick={finalize} disabled={busy || draftPending}>{isProduction() || initial.mobileLink ? 'Finalize invoice' : isDesktop() ? 'Finalize and print' : preferences.auto_pdf ? 'Finalize and export' : 'Finalize invoice'}</Button>
     </>}>{initial.mobileLink ? <>
       {(currentProposal?.number || currentProposal?.linked?.currentNext || currentProposal?.linked?.lastKnown) &&
         <p>Invoice <strong className="sp-mono">{currentProposal?.number ?? currentProposal?.linked?.currentNext ?? currentProposal?.linked?.lastKnown}</strong></p>}
       <p className="quiet-text">{authorityHolder === 'desktop'
         ? 'This invoice will be finalized and saved locally.'
-        : 'Phone holds billing authority. Finalize through the connected phone or return billing to Windows.'}</p>
-      {authorityHolder === 'phone' && <Button kind="outlined" disabled={busy} onClick={()=>{close();openPage('/settings#link');}}>Return billing to Windows</Button>}
+        : phoneConnected
+          ? 'This will coordinate automatically with your connected phone and finalize locally.'
+          : 'Phone currently holds offline billing authority. Bring COUNTER Mobile online to finalize, or save this draft locally.'}</p>
+      {authorityHolder === 'phone' && !phoneConnected && <Button kind="outlined" disabled={busy} onClick={()=>{close();openPage('/settings#link');}}>Open Desktop Link</Button>}
     </> : <p>{isDesktop() ? 'Assign the invoice number and archive the original before opening the print dialog.'
       : preferences.auto_pdf ? 'Assign a TST invoice number and download a printable PDF.' : 'Assign a TST invoice number and archive the PDF.'}</p>}</Dialog>}
   </div>;

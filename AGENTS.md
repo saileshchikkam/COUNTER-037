@@ -22,3 +22,7 @@ Public candidate 1.0.0-rc5, Android versionCode 6, preserves the established dev
 ## RC6 public candidate
 
 Public RC6 versionCode 7 retains the established pilot signer and both ABIs. Keep the connection and synchronization states separate from authority. No stable publication before owner approval. See docs/COUNTER-037-RC6-RELEASE-NOTES.md.
+
+## Phase 07 local public-safe source
+
+Use synthetic fixtures and separate stores. Actual production approval remains empty, and linked production is not qualified. Keep the shared series single-holder, preserve original PDF bytes and use read-only recovery inspection. Do not include private assets, data, approval files or keys in any public build or commit. No stable publication until all applicable gates pass. See docs/RELEASE-STATUS.md, docs/PRODUCTION-CONFIGURATION.md and docs/BACKUP-RECOVERY.md.

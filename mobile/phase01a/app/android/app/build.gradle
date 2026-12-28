@@ -23,7 +23,7 @@ android {
         minSdkVersion 34
         targetSdkVersion rootProject.ext.targetSdkVersion
         testInstrumentationRunner 'com.counter.mobile.pilot.InvoicePdfProbe'
-        versionName "1.0.0-rc6"
+        versionName "1.0.0-rc7"
     }
 
     flavorDimensions "edition"
@@ -31,8 +31,8 @@ android {
         publicEdition {
             dimension "edition"
             applicationId "com.counter.mobile"
-            versionCode 7
-            versionName "1.0.0-rc6"
+            versionCode 8
+            versionName "1.0.0-rc7"
             resValue "string", "app_name", "COUNTER-037"
             buildConfigField "String", "EDITION_ID", '"public"'
             buildConfigField "String", "BRAND_NAME", '"COUNTER-037"'
@@ -56,8 +56,8 @@ android {
         privateEdition {
             dimension "edition"
             applicationId "com.counter.mobile.pilot"
-            versionCode 19
-            versionName "1.0.0-rc6"
+            versionCode 20
+            versionName "1.0.0-rc7"
             resValue "string", "app_name", privateBrand
             buildConfigField "String", "EDITION_ID", '"private"'
             buildConfigField "String", "BRAND_NAME", "\"${privateBrand.replace('\\', '\\\\').replace('"', '\\"')}\""

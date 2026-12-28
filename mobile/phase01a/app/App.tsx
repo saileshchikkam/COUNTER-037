@@ -1,18 +1,18 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {
-  AccessibilityInfo, Animated, AppState, BackHandler, DeviceEventEmitter, FlatList, Image, Keyboard, KeyboardAvoidingView, NativeModules, PermissionsAndroid,
-  Platform, Pressable, RefreshControl, ScrollView, Share, StatusBar, Text, View, useColorScheme, useWindowDimensions,
+  AccessibilityInfo, Animated, AppState, BackHandler, DeviceEventEmitter, FlatList, Image, Keyboard, KeyboardAvoidingView, Modal, NativeModules, PermissionsAndroid,
+  Platform, Pressable, RefreshControl, ScrollView, Share, StatusBar, StyleSheet, Text, View, useColorScheme,
 } from 'react-native';
 import {SafeAreaProvider, SafeAreaView, useSafeAreaInsets} from 'react-native-safe-area-context';
 import {mobileStyles, scheme} from './precision';
 import states from './states.json';
-import {Icon, OutlinedField, Selection} from './Components';
-import {currency as money, financialYear, readableDate, monthLabel, activeDestination, gstRates, bottomClearance, synchronizationState} from './presentation';
+import {Icon, NavTab, OutlinedField, Selection} from './Components';
+import {currency as money, financialYear, readableDate, monthLabel, activeDestination, gstRates, bottomClearance, synchronizationState, itemCountLabel, draftDateIssue} from './presentation';
 
 type Party = {name?: string; address?: string; gstin?: string; mobile?: string};
 type Item = {description: string; hsn: string; quantity: string; unit: string; price: string;
   list_price: string; rate: 5 | 18};
-type Draft = {id: string; date: string; supply: string; party: Party; items: Item[]; revision: number};
+type Draft = {id: string; date: string; supply: string; party: Party; items: Item[]; revision: number; transaction?: 'ordinary-domestic-goods'};
 type Receipt = {id: string; number: string; date: string; year: number; customer: string; grossPaise: string | number;
   draft?: Draft; result?: Preview['result']; documentStatus?: 'ready' | 'cached' | 'pending' | 'retry'};
 type Preview = {result: {lines: string[]; totals: Record<string,string | null>;
@@ -30,8 +30,9 @@ type Status = {download?:DownloadedPdf;paired: boolean; connected: boolean; read
   year: string; day: string; todayCount?: number; todayGross?: string; next?: string; pending?: number; recent?: Receipt[]; draft: Draft;
   appearance: 'light' | 'dark' | 'system'; retiredDraft?: string;
   appVersion?: string; readableCustomerNames?: boolean;
-  edition?: 'public' | 'private'; standalone?: boolean; setupRequired?: boolean;
+  edition?: 'public' | 'private'; standalone?: boolean; setupRequired?: boolean; production?: boolean;
   profileConfigured?: boolean; allowStandaloneProfile?: boolean;
+  productionApprovalStatus?: 'candidate'|'setup'|'activation-required'|'active'; approvedStartingNumber?:string|null;
   profile?: Record<string,string>; profileRevision?: number; libraryPending?: boolean;
   numbering?: NumberingSummary;
   authorityHolder?: 'desktop' | 'phone'; authorityLabel?: string; authorityRevision?: number;
@@ -51,17 +52,20 @@ type Pilot = {
   page(kind: string, query: string, offset: number, year: number, month: string): Promise<string>;
   catalogRecord(kind: string, id: string): Promise<string>; scanQr(): Promise<string | null>; pair(qr: string): Promise<string>;
   sync(address: string): Promise<string>; syncNow(): Promise<string>; handover(target: string): Promise<string>;
-  syncAfterCommit(): Promise<string>; waitForChange(): Promise<boolean>; newBill(): Promise<string>; saveBill(data: string): Promise<null>;
+  syncAfterCommit(): Promise<string>; waitForChange(): Promise<boolean>; newBill(): Promise<string>; deleteDraft(id: string): Promise<string>; saveBill(data: string): Promise<null>;
   previewBill(data: string): Promise<string>; issueBill(data: string): Promise<string>;
   catalog(kind: string, raw: string, id: string | null, revision: string | null, archive: string | null): Promise<string>;
   appearance(mode: Status['appearance']): Promise<string>;
   saveNumbering(data: string): Promise<string>;
   activateStandalone(): Promise<string>;
+  activateProduction(confirmed:boolean):Promise<string>;
   confirmStandaloneClock(date:string):Promise<string>;
   resumeBill(id:string):Promise<string>;
   resolveCatalogConflict(op:string,revision:string,keepPhone:boolean):Promise<string>;
   saveProfile(data: string): Promise<string>;
   setReadableCustomerNames(enabled: boolean): Promise<string>;
+  documentFolder():Promise<string>; chooseDocumentFolder():Promise<string|null>; resetDocumentFolder():Promise<string>;
+  recoveryFile(create:boolean,passphrase:string):Promise<string|null>;
   editionId?: string; brandName?: string; editionLabel?: string; qrScheme?: string;
   allowStandaloneProfile?: boolean; appVersion?: string; previewMode?:boolean;
   pdf?: (id: string, action: string) => Promise<string>;
@@ -73,7 +77,7 @@ const brand = pilot?.brandName || 'COUNTER-037';
 const editionLabel = pilot?.editionLabel || (editionId === 'public' ? 'Public edition' : 'Private edition');
 const tabs = ['Home', 'Billing', 'Invoices', 'Settings'] as const;
 type Tab = typeof tabs[number];
-type Screen = Tab | 'Product entry' | 'Products' | 'Customers' | 'Preview' | 'Desktop Link' | 'About' | 'Invoice' | 'Customer record' | 'Advanced Connection Settings' | 'Business Profile' | 'Invoice Settings' | 'Software Updates' | 'Diagnostic Report' | 'Saved drafts' | 'Catalog conflict';
+type Screen = Tab | 'Product entry' | 'Products' | 'Customers' | 'Preview' | 'Desktop Link' | 'About' | 'Invoice' | 'Customer record' | 'Advanced Connection Settings' | 'Business Profile' | 'Invoice Settings' | 'Software Updates' | 'Diagnostic Report' | 'Saved drafts' | 'Catalog conflict' | 'Documents and Storage';
 
 const emptyItem: Item = {description: '', hsn: '', quantity: '1', unit: 'Nos', list_price: '', price: '', rate: 18};
 async function allowNetwork() {
@@ -92,8 +96,6 @@ function Workspace() {
   const s = mobileStyles(theme);
   const [screen, setScreen] = useState<Screen>('Home');
   const insets=useSafeAreaInsets();
-  const {width,fontScale}=useWindowDimensions();
-  const narrowQuickActions=width<320 || width/fontScale<290;
   useEffect(()=>{
     pilot.systemBars(dark);
     const listener=AppState.addEventListener('change',state=>{if(state==='active')pilot.systemBars(dark);});
@@ -108,6 +110,10 @@ function Workspace() {
   const [liveSummary,setLiveSummary]=useState<{draft:Draft;result:Preview['result']}>();
   const [thumbnail,setThumbnail]=useState<{data:string;ratio:number;pages:number}>();
   const [configured,setConfigured]=useState<boolean>();
+  const [deleteTarget,setDeleteTarget]=useState<SavedDraft>();
+  const [issueStage,setIssueStage]=useState('');
+  const addingItemRef=useRef(false);
+  const saveChain=useRef<Promise<void>>(Promise.resolve());
   useEffect(()=>{
     void AccessibilityInfo.isReduceMotionEnabled().then(setReduce);
     const motion=AccessibilityInfo.addEventListener('reduceMotionChanged',setReduce);
@@ -122,6 +128,7 @@ function Workspace() {
   const [catalogEdit, setCatalogEdit] = useState<{kind: 'products' | 'customers'; id?: string; revision?: string; archived?: boolean}>();
   const [customerEdit, setCustomerEdit] = useState<Party>({});
   const [preview, setPreview] = useState<Preview>();
+  const [productionConfirmed,setProductionConfirmed]=useState(false);
   const [selected, setSelected] = useState<Receipt>();
   const [downloaded,setDownloaded]=useState<DownloadedPdf>();
   const [pdfBusy,setPdfBusy]=useState<string>();
@@ -217,6 +224,43 @@ function Workspace() {
     return () => clearInterval(timer);
   }, [updateBusy]);
   const [notice, setNotice] = useState('');
+  const [documentFolder, setDocumentFolder] = useState<{folder:string;valid:boolean;custom:boolean}>();
+  const [folderBusy,setFolderBusy] = useState(false);
+  const [recoveryPassword,setRecoveryPassword] = useState('');
+  const [recoveryConfirm,setRecoveryConfirm] = useState('');
+  const [recoveryBusy,setRecoveryBusy] = useState(false);
+  const [recoveryResult,setRecoveryResult] = useState<{receipts:number;originals:number;authorityRestored:boolean}>();
+  useEffect(()=>{
+    if(screen!=='Documents and Storage'){setRecoveryPassword('');setRecoveryConfirm('');setRecoveryResult(undefined);}
+  },[screen]);
+  const recoveryFile=async(create:boolean)=>{
+    if(recoveryBusy||recoveryPassword.length<12||(create&&recoveryPassword!==recoveryConfirm))return;
+    const password=recoveryPassword;
+    setRecoveryPassword('');setRecoveryConfirm('');setRecoveryResult(undefined);setRecoveryBusy(true);setNotice('');
+    try {
+      const raw=await pilot.recoveryFile(create,password);
+      if(raw){setRecoveryResult(JSON.parse(raw));setNotice(create?'Encrypted recovery copy saved and verified.':'Recovery copy verified in isolation.');}
+    } catch(failure){
+      setNotice(failure instanceof Error?failure.message:'Recovery verification failed.');
+    } finally{setRecoveryBusy(false);}
+  };
+  useEffect(()=>{
+    if(screen !== 'Documents and Storage')return;
+    let active=true;
+    void pilot.documentFolder().then(raw=>{if(active)setDocumentFolder(JSON.parse(raw));})
+      .catch(()=>{if(active)setNotice('Could not read the export folder.');});
+    return ()=>{active=false;};
+  },[screen]);
+  const changeDocumentFolder=async(reset:boolean)=>{
+    if(folderBusy)return;
+    setFolderBusy(true);setNotice('');
+    try {
+      const raw=await (reset?pilot.resetDocumentFolder():pilot.chooseDocumentFolder());
+      if(raw)setDocumentFolder(JSON.parse(raw));
+    } catch (failure) {
+      setNotice(failure instanceof Error ? failure.message : 'Could not use the selected folder.');
+    } finally {setFolderBusy(false);}
+  };
   const draftRef=useRef<Draft|undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -302,13 +346,34 @@ function Workspace() {
     } finally { refreshFlight.current=false; setRefreshing(false); }
   };
 
+  const persistDraft = useCallback((snapshot?: Draft) => {
+    const target = snapshot ?? draftRef.current;
+    if (!target) return Promise.resolve();
+    const payload = JSON.stringify(target);
+    const nextSave = saveChain.current.then(() => pilot.saveBill(payload).then(() => undefined, () => {
+      setNotice('The draft could not be saved.');
+    }));
+    saveChain.current = nextSave;
+    return nextSave;
+  }, []);
+  const flushDraft = useCallback(async () => {
+    await persistDraft(draftRef.current);
+    await saveChain.current;
+  }, [persistDraft]);
+  useEffect(() => {
+    const bg = AppState.addEventListener('change', state => {
+      if (state !== 'active' && draftRef.current) void persistDraft(draftRef.current);
+    });
+    const stageSub = DeviceEventEmitter.addListener('CounterIssueProgress', (stage: string) => setIssueStage(stage));
+    return () => { bg.remove(); stageSub.remove(); };
+  }, [persistDraft]);
   const change = (patch: Partial<Draft>) => {
     const current = draftRef.current ?? draft;
     if (!current) return;
     const next = {...current, ...patch};
     draftRef.current = next;
     setDraft(next);
-    void pilot.saveBill(JSON.stringify(next)).catch(() => setNotice('The draft could not be saved.'));
+    void persistDraft(next);
   };
   const checkUpdate = async (download: boolean, quiet=false) => {
     if (updateFlight.current) return;
@@ -342,7 +407,7 @@ function Workspace() {
     return ()=>{active=false;clearTimeout(timer);};
   },[screen,currentDraft]);
   const billTotals=liveSummary?.draft===currentDraft?liveSummary?.result:undefined;
-  const navigate=(next:Screen)=>{Keyboard.dismiss();if(next==='Invoice Settings')setNumInitKey('');if(next==='Business Profile')setProfInitKey('');setScreen(next);setNotice('');setSearch('');setCatalogFilter('active');setOffset(0);setPage({rows:[],more:false});};
+  const navigate=(next:Screen)=>{Keyboard.dismiss();void flushDraft();addingItemRef.current=false;if(next==='Invoice Settings')setNumInitKey('');if(next==='Business Profile')setProfInitKey('');setScreen(next);setNotice('');setSearch('');setCatalogFilter('active');setOffset(0);setPage({rows:[],more:false});};
   const show=(next:Screen)=>{
     if(screen===next)return;
     if(screen==='Settings')setOrigin('Settings');
@@ -370,14 +435,22 @@ function Workspace() {
   useEffect(()=>{const back=BackHandler.addEventListener('hardwareBackPress',goBack);return ()=>back.remove();},[screen,keyboardOpen]);
   const hasDraft=!!(currentDraft&&(currentDraft.items.length||Object.values(currentDraft.party).some(Boolean)));
   const newBill=()=>void update(async()=>{
-    if(currentDraft)await pilot.saveBill(JSON.stringify(currentDraft));
+    await flushDraft();
     const result=hasDraft?await pilot.newBill():await pilot.status();
     setItem({...emptyItem});setPreview(undefined);setEdit(undefined);goTab('Billing');return result;
   },false,true);
   const resumeBill=(id:string)=>void update(async()=>{
-    if(currentDraft)await pilot.saveBill(JSON.stringify(currentDraft));
+    await flushDraft();
     const raw=await pilot.resumeBill(id);
     setItem({...emptyItem});setPreview(undefined);setEdit(undefined);goTab('Billing');return raw;
+  },false,true);
+  const confirmDeleteDraft=()=>void update(async()=>{
+    if(!deleteTarget)return null;
+    const targetId=deleteTarget.id;
+    setDeleteTarget(undefined);
+    const raw=await pilot.deleteDraft(targetId);
+    setNotice('Draft deleted.');
+    return raw;
   },false,true);
   const openReceipt=(row:Receipt)=>{setSelected(row);history.current=['Invoices'];navigate('Invoice');};
   useEffect(()=>{
@@ -391,8 +464,19 @@ function Workspace() {
   const action=(label:string,press:()=>void,secondary=false,disabled=false,icon?:string,fill=false,accessibleLabel?:string)=>
     <Pressable key={label} accessibilityRole="button" accessibilityLabel={accessibleLabel??label} accessibilityState={{disabled}} disabled={disabled} onPress={press}
       style={({pressed})=>[s.action,secondary&&s.secondary,disabled&&s.disabled,pressed&&!disabled&&{opacity:.76},fill&&{flex:1}]}>
-      {icon&&<Icon name={icon} color={secondary?theme.primary:theme.onPrimary}/>}
+      {icon&&<Icon name={icon} color={secondary?theme.primary:theme.onPrimary} size={20}/>}
       <Text style={[s.actionLabel,secondary&&s.secondaryLabel]}>{label}</Text>
+    </Pressable>;
+  const pillAction=(label:string,press:()=>void,disabled=false,icon?:string,accessibleLabel?:string)=>
+    <Pressable key={label} accessibilityRole="button" accessibilityLabel={accessibleLabel??label} accessibilityState={{disabled}} disabled={disabled} onPress={press} hitSlop={4}
+      style={({pressed})=>[s.pillAction,disabled&&s.disabled,pressed&&!disabled&&{opacity:.76}]}>
+      {icon&&<Icon name={icon} color={theme.primary} size={18}/>}
+      <Text style={s.pillActionLabel}>{label}</Text>
+    </Pressable>;
+  const iconBtn=(icon:string,accessibleLabel:string,press:()=>void,disabled=false)=>
+    <Pressable key={accessibleLabel} accessibilityRole="button" accessibilityLabel={accessibleLabel} accessibilityState={{disabled}} disabled={disabled} onPress={press} hitSlop={4}
+      style={({pressed})=>[s.iconButton,disabled&&s.disabled,pressed&&!disabled&&{opacity:.72}]}>
+      <Icon name={icon} color={theme.primary} size={20}/>
     </Pressable>;
   const field=(label:string,value:string,onChange:(text:string)=>void,
     options:{numeric?:boolean;multiline?:boolean;secure?:boolean;search?:boolean;keyboardType?:'phone-pad'}={})=>
@@ -434,26 +518,35 @@ function Workspace() {
   };
   const review = () => void update(async () => {
     if (!currentDraft) return null;
-    await pilot.saveBill(JSON.stringify(currentDraft));
+    await flushDraft();
     setPreview(JSON.parse(await pilot.previewBill(JSON.stringify(currentDraft))) as Preview);
+    setProductionConfirmed(false);
     show('Preview');
     return null;
   });
   const issue = async () => {
-    let committed=false;
-    await update(async () => {
-    if (!currentDraft) return null;
-    const raw = await pilot.issueBill(JSON.stringify(currentDraft));
-    const receipt = (JSON.parse(raw) as Status).recent?.find(row => row.id === currentDraft.id);
-    if (receipt) {
-      const result=JSON.parse(raw) as Status;
-      draftRef.current=result.draft;setDraft(result.draft);setItem({...emptyItem});setEdit(undefined);setPreview(undefined);
-      openReceipt(receipt);
-      committed=true;
+    setIssueStage('Checking invoice…');
+    let committed = false;
+    try {
+      await update(async () => {
+        if (!currentDraft) return null;
+        await flushDraft();
+        if(status?.production && !productionConfirmed)throw Error('Confirm ordinary domestic goods before issuing.');
+        const raw = await pilot.issueBill(JSON.stringify(status?.production ?
+          {...currentDraft,transaction:'ordinary-domestic-goods'} : currentDraft));
+        const parsed = JSON.parse(raw) as Status;
+        const receipt = parsed.recent?.find(row => row.id === currentDraft.id);
+        if (receipt) {
+          committed = true;
+          draftRef.current=parsed.draft;setDraft(parsed.draft);setItem({...emptyItem});setEdit(undefined);setPreview(undefined);
+          openReceipt(receipt);
+        }
+        return raw;
+      });
+    } finally {
+      setIssueStage('');
+      if (committed && paired.current) void update(() => pilot.syncAfterCommit(), true);
     }
-    return raw;
-  });
-    if(committed&&paired.current) void update(()=>pilot.syncAfterCommit(),true);
   };
   const pdf = (row: Receipt, operation: string) => void update(async () => {
     setPdfBusy(operation);
@@ -464,7 +557,7 @@ function Workspace() {
         const result=(JSON.parse(raw) as Status).download;
         if(!result)throw Error('Could not verify the downloaded PDF.');
         setDownloaded(result);
-        setNotice('');
+        setNotice('PDF saved · ' + result.name);
         if(await pilot.downloadPermissionNeeded().catch(()=>false)){
           const permission=await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS).catch(()=>null);
           if(permission===PermissionsAndroid.RESULTS.GRANTED)void pilot.notifyLastDownload();
@@ -479,36 +572,62 @@ function Workspace() {
   const syncLabel = connectionState.label;
   const syncWarning = connectionState.warning;
   const ratesLabel=(receipt:Receipt)=>gstRates(receipt.draft?.items);
-  const receiptRow=(receipt:Receipt)=><Pressable key={receipt.id} style={({pressed})=>[s.detailRow,pressed&&{opacity:.7}]} accessibilityRole="button"
+  const genuineAlert=!!(status?.conflictCount||status?.recoveryRestriction||status?.syncError);
+  const receiptRow=(receipt:Receipt)=><Pressable key={receipt.id} style={({pressed})=>[s.detailRow,{minHeight:52,paddingVertical:6},pressed&&{opacity:.7}]} accessibilityRole="button"
     accessibilityLabel={'Invoice '+receipt.number+', '+(receipt.customer||'Walk-in customer')+', '+readableDate(receipt.date)+', '+money(receipt.grossPaise)+(ratesLabel(receipt)?', GST '+ratesLabel(receipt):'')} onPress={()=>openReceipt(receipt)}>
-    <View style={{flex:1,gap:3}}>
+    <View style={{flex:1,gap:2}}>
       <View style={s.row}><Text style={s.strong}>#{receipt.number}</Text><Text style={s.amount}>{money(receipt.grossPaise)}</Text></View>
-      <Text style={s.body}>{receipt.customer||'Walk-in customer'}</Text>
-      <Text style={s.label}>{readableDate(receipt.date)}{ratesLabel(receipt)?' · GST '+ratesLabel(receipt):''} · {(archive(receipt.id)??receipt.documentStatus)==='cached'?'PDF saved':(archive(receipt.id)??receipt.documentStatus)==='ready'?'PDF on desktop':'PDF pending'}</Text>
+      <Text style={s.body} numberOfLines={1}>{receipt.customer||'Walk-in customer'}</Text>
+      <Text style={s.label} numberOfLines={1}>{readableDate(receipt.date)}{ratesLabel(receipt)?' · GST '+ratesLabel(receipt):''} · {(archive(receipt.id)??receipt.documentStatus)==='cached'?'PDF saved':(archive(receipt.id)??receipt.documentStatus)==='ready'?'PDF on desktop':'PDF pending'}</Text>
     </View><Icon name="chevron" color={theme.muted} size={18}/>
   </Pressable>;
+  const saveInvoiceItem=(keepAdding:boolean)=>{
+    if(addingItemRef.current)return;
+    addingItemRef.current=true;
+    const nextItem={...item,description:item.description.trim()};
+    const items=[...(currentDraft?.items??[])];
+    if(edit===undefined)items.push(nextItem);else items[edit]=nextItem;
+    change({items});
+    if(keepAdding){
+      setEdit(undefined);
+      setItem({...emptyItem});
+      setSuggestions([]);
+      setNotice(`Added "${nextItem.description}"`);
+      addingItemRef.current=false;
+    }else{
+      goTab('Billing');
+    }
+  };
+  const dateProblem=currentDraft&&status?.day?draftDateIssue(currentDraft.date,status.day):'';
+  const canFinalizeConnected=!!(status?.ready||(status?.paired&&status?.authorityHolder==='desktop'&&!status?.conflictCount&&!status?.recoveryRestriction&&!status?.confirmDateRequired&&status?.profileConfigured&&status?.billing));
   let content: React.ReactNode;
   switch (screen) {
     case 'Home':
-      content=<><View style={s.brand}>
+      content=<><View style={[s.brand,{paddingVertical:2}]}>
         <Image accessible={false} source={{uri:'pilot_mark'}} resizeMode="contain" style={[s.brandMark, editionId === 'public' && {tintColor: undefined}]}/>
         <View style={s.brandText}><Text accessibilityRole="header" style={s.brandTitle}>{brand}</Text>
           <Animated.Text style={[s.label,{opacity:subtitle}]}>GST Billing Studio{pilot.previewMode?' · Preview':''}</Animated.Text></View></View>
         {status?.setupRequired && section(<>
           {sectionTitle('Set up mobile billing')}
-          {description('Choose standalone phone billing or link this device with your Windows billing studio.')}
+          {description(status.production?'Complete standalone billing setup for the reviewed production scope.':'Choose standalone phone billing or link this device with your Windows billing studio.')}
           {action('Use standalone on this phone',()=>void update(async()=>{
             const raw=await pilot.activateStandalone();
             const next=JSON.parse(raw) as Status;
             if(!next.profileConfigured) show('Business Profile');
             return raw;
           }),false,busy)}
-          {action(`Pair with ${brand} Windows`,()=>show('Desktop Link'),true,busy)}
+          {!status.production&&action(`Pair with ${brand} Windows`,()=>show('Desktop Link'),true,busy)}
         </>)}
         {status?.standalone && !status?.profileConfigured && section(<>
           {sectionTitle('Finish business setup')}
           {description('Add your business name, GSTIN, address, and state before issuing invoices.')}
           {action('Configure Business Profile',()=>show('Business Profile'),false,busy)}
+        </>)}
+        {status?.production&&status.productionApprovalStatus==='activation-required'&&section(<>
+          {sectionTitle('Activate billing')}
+          {description('Confirm the reviewed starting invoice number '+(status.approvedStartingNumber??'')+' and format before issuing.')}
+          {action('Invoice Settings',()=>show('Invoice Settings'),true,busy)}
+          {action('Activate approved billing',()=>void update(()=>pilot.activateProduction(true)),false,busy)}
         </>)}
         <View style={s.dashboard}>
           <View style={s.compactHeader}>{description("Today's sales")}{description('FY '+(status?.year?financialYear(Number(String(status.year).slice(0,4))):'—'))}</View>
@@ -517,69 +636,71 @@ function Workspace() {
           <View style={s.row}><View style={s.column}>{description('Issued today')}<Text style={s.value}>{status?.todayCount??'—'}</Text></View>
             <View style={s.column}>{description('Next invoice')}<Text style={s.value}>{status?.next??'—'}</Text></View></View>
         </View>
-        <View style={s.row}>
-          {action('New Invoice',newBill,false,busy||!status,'plus',true)}
-          {hasDraft&&action('Resume Draft',()=>goTab('Billing'),true,busy)}
-        </View>
-        {!!status?.savedDraftCount&&action('Saved drafts ('+status.savedDraftCount+')',()=>show('Saved drafts'),true,busy)}
+        {action('New Invoice',newBill,false,busy||!status,'plus')}
+        {!!status?.savedDraftCount&&pillAction('Saved drafts ('+status.savedDraftCount+')',()=>show('Saved drafts'),busy)}
         {status?.confirmDateRequired&&section(<>{sectionTitle('Confirm business date')}{description('After restarting, confirm the device date before standalone billing.')}
           {action('Confirm '+readableDate(status.day),()=>void update(()=>pilot.confirmStandaloneClock(status.day)),false,busy)}</>)}
-        <Pressable accessibilityRole="button" accessibilityLabel={'Desktop Link, '+syncLabel} onPress={()=>show('Desktop Link')} style={[s.section,{flexDirection:'row',alignItems:'center',minHeight:52,paddingVertical:8}]}>
-          <Icon name={syncWarning?'info':'sync'} color={syncWarning?theme.warning:theme.primary} size={21}/>
-          <View style={{flex:1,gap:2}}><Text style={syncWarning?s.warning:s.strong}>{syncLabel}</Text>
-            </View><Icon name="chevron" color={theme.muted} size={18}/>
-        </Pressable>
-        <View style={[s.row,narrowQuickActions&&{flexDirection:'column',alignItems:'stretch',flexWrap:'nowrap'}]}>
-          {action('Products',()=>show('Products'),true,false,'box',!narrowQuickActions)}
-          {action('Customers',()=>show('Customers'),true,false,'user',!narrowQuickActions)}
-        </View>
-        <View style={s.compactHeader}>{sectionTitle('Recent invoices')}{action('View all',()=>goTab('Invoices'),true)}</View>
-        <View style={s.compactList}>{recentRows.length?recentRows.slice(0,4).map(receiptRow):<View style={{paddingVertical:16}}>{description('No invoices yet. Start your first invoice from Home.')}</View>}</View></>;
+        {genuineAlert&&<Pressable accessibilityRole="button" accessibilityLabel={'Financial notice, '+syncLabel} onPress={()=>show('Desktop Link')} style={[s.section,{flexDirection:'row',alignItems:'center',minHeight:48,paddingVertical:8}]}>
+          <Icon name="info" color={theme.warning} size={20}/>
+          <View style={{flex:1}}><Text style={s.warning}>{syncLabel}</Text></View>
+          <Icon name="chevron" color={theme.muted} size={18}/>
+        </Pressable>}
+        <View style={s.compactHeader}>{sectionTitle('Recent invoices')}{pillAction('View all',()=>goTab('Invoices'))}</View>
+        <View style={s.compactList}>{recentRows.length?recentRows.slice(0,4).map(receiptRow):<View style={{paddingVertical:14}}>{description('No invoices yet. Start your first invoice from Home.')}</View>}</View></>;
       break;
     case 'Billing':
       content = currentDraft ? <>
-        <View style={s.compactHeader}>{title('Billing Studio')}{action('Add product',()=>capture(),false,false,'plus')}</View>
+        {title('Billing Studio')}
         {section(<>
-          <View style={s.compactHeader}><Text style={s.sectionHeading}>Invoice context</Text><View style={s.chip}>{description('Draft')}</View></View>
-          <View style={s.row}><View style={s.column}>{description('Invoice date')}
-            {action(readableDate(currentDraft.date),()=>void pilot.pickDate(currentDraft.date).then(date=>{if(date)change({date});}).catch(()=>setNotice('Date selection unavailable.')),true,false,'calendar')}</View>
-            <View style={s.column}>{description('Next eligible number')}<Text style={s.value}>{status?.next??'—'}</Text>{description('Assigned on finalization')}</View></View>
-          {status?.day&&currentDraft.date!==status.day&&<View style={s.feedback}>
-            <Text style={[s.label,{flex:1}]}>Today is {readableDate(status.day)}. Review the draft date before finalizing.</Text>
-            {action('Use today',()=>change({date:status.day}),true,busy)}
+          <View style={s.row}>
+            <View style={[s.column,{gap:3}]}>{description('Invoice number')}<Text style={s.value}>{status?.next??status?.numbering?.next??'—'}</Text></View>
+            <View style={[s.column,{alignItems:'flex-end',gap:3}]}>
+              {description('Invoice date')}
+              <Pressable accessibilityRole="button" accessibilityLabel={'Invoice date '+readableDate(currentDraft.date)}
+                onPress={()=>void pilot.pickDate(currentDraft.date).then(date=>{if(date)change({date});}).catch(()=>setNotice('Date selection unavailable.'))}
+                style={({pressed})=>[{flexDirection:'row',alignItems:'center',gap:6,minHeight:44,paddingHorizontal:10,borderRadius:8,borderWidth:1,borderColor:theme.border,backgroundColor:theme.canvas},pressed&&{opacity:.75}]}>
+                <Icon name="calendar" color={theme.primary} size={18}/><Text style={s.strong}>{readableDate(currentDraft.date)}</Text>
+              </Pressable>
+            </View>
+          </View>
+          {!!dateProblem&&<View style={s.feedback}>
+            <Text style={[s.label,{flex:1}]}>{dateProblem}</Text>
+            {pillAction('Use today',()=>change({date:status!.day}),busy)}
           </View>}
         </>)}
         {section(<>
-          <View style={s.compactHeader}>{sectionTitle('Customer details')}{action('Find customer',()=>show('Customers'),true,false,'search')}</View>
-          {field('Customer name', currentDraft.party.name ?? '', name => change({party: {...currentDraft.party, name}}))}
-          <View style={s.row}><View style={s.column}>{field('Mobile number', currentDraft.party.mobile ?? '', mobile => change({party: {...currentDraft.party, mobile}}), {keyboardType:'phone-pad'})}</View>
-            <View style={s.column}>{field('GSTIN / UIN', currentDraft.party.gstin ?? '', gstin => change({party: {...currentDraft.party, gstin}}))}</View></View>
-          {field('Customer address', currentDraft.party.address ?? '', address => change({party: {...currentDraft.party, address}}), {multiline:true})}
-          <View style={s.divider}/>
-          {sectionTitle('Tax and supply')}
+          <View style={[s.compactHeader,{flexWrap:'nowrap'}]}>{sectionTitle('Customer details')}{iconBtn('search','Find customer',()=>show('Customers'))}</View>
+          <View style={{gap:6}}>
+            {field('Customer name', currentDraft.party.name ?? '', name => change({party: {...currentDraft.party, name}}))}
+            <View style={s.row}><View style={s.column}>{field('Mobile number', currentDraft.party.mobile ?? '', mobile => change({party: {...currentDraft.party, mobile}}), {keyboardType:'phone-pad'})}</View>
+              <View style={s.column}>{field('GSTIN / UIN', currentDraft.party.gstin ?? '', gstin => change({party: {...currentDraft.party, gstin}}))}</View></View>
+            {field('Customer address', currentDraft.party.address ?? '', address => change({party: {...currentDraft.party, address}}), {multiline:true})}
+          </View>
           <Selection label="Place of supply" value={currentDraft.supply} options={Object.entries(states).map(([value,label])=>({value,label:value+' · '+label}))} onChange={supply=>change({supply})} theme={theme}/>
           <View style={s.row}><View style={s.chip}>{description(currentDraft.supply === (status?.profile?.state ?? '37') ? 'CGST + SGST' : 'IGST')}</View>{description('Reverse charge: No')}</View>
         </>)}
-        {section(<><View style={s.compactHeader}>{sectionTitle('Products · '+currentDraft.items.length)}{action('Add another',()=>capture(),true,false,'plus')}</View>
-          {!currentDraft.items.length&&description('Add products to calculate the invoice total.')}
-          {currentDraft.items.map((row, index) => <View key={index} style={s.item}>
-            <View style={s.row}><View style={{flex:1,gap:4}}><Text style={s.strong}>{row.description}</Text>
-              {description(row.quantity + ' ' + row.unit + ' · ₹' + row.price + ' · ' + row.rate + '% GST')}</View>
-              <Text style={s.amount}>{money(billTotals?.lines[index])}</Text></View>
-            <View style={s.row}>
-              {action('Edit', () => capture(index), true,false,'edit',false,'Edit product '+(index+1))}
-              {action('Remove', () => change({items: currentDraft.items.filter((_, i) => i !== index)}), true,false,undefined,false,'Remove product '+(index+1))}
-            </View>
-          </View>)}
+        {section(<><View style={s.compactHeader}>{sectionTitle('Products · '+currentDraft.items.length)}</View>
+          {!currentDraft.items.length ? <>
+            {description('Add products to calculate the invoice total.')}
+            {action('Add product',()=>capture(),false,false,'plus')}
+          </> : <>
+            {currentDraft.items.map((row, index) => <View key={index} style={s.item}>
+              <View style={[s.row,{flexWrap:'nowrap',alignItems:'flex-start'}]}>
+                <View style={{flex:1,gap:2}}>
+                  <Text style={s.strong}>{row.description}</Text>
+                  {description(row.quantity + ' ' + row.unit + ' · ₹' + row.price + ' · ' + row.rate + '% GST')}
+                </View>
+                <Text style={s.amount}>{money(billTotals?.lines[index])}</Text>
+              </View>
+              <View style={[s.row,{justifyContent:'flex-end',marginTop:4}]}>
+                {pillAction('Edit', () => capture(index), false, 'edit', 'Edit product '+(index+1))}
+                {iconBtn('trash', 'Remove product '+(index+1), () => change({items: currentDraft.items.filter((_, i) => i !== index)}))}
+              </View>
+            </View>)}
+            {action('Add another product',()=>capture(),true,false,'plus')}
+          </>}
         </>)}
-        <View style={s.row}>
-          {action('Save draft', () => void update(async () => {
-            await pilot.saveBill(JSON.stringify(currentDraft));
-            setNotice('Draft saved.');
-            return null;
-          }), true, busy)}
-          {keyboardOpen&&action('Review invoice', review, false, busy || !currentDraft.items.length)}
-        </View>
+        {keyboardOpen && currentDraft.items.length > 0 && action('Review invoice', review, false, busy)}
       </> : title('Billing Studio');
       break;
     case 'Product entry':
@@ -594,17 +715,16 @@ function Workspace() {
         {sectionTitle('GST rate')}
         <View style={s.row}>{([5,18] as const).map(rate=>action(rate+'% GST',()=>setItem({...item,rate}),item.rate!==rate,false,undefined,true))}</View>
         <View style={s.row}><View style={s.column}>{field('List price', item.list_price, list_price => setItem({...item, list_price}), {numeric: true})}</View>
-          <View style={s.column}>{field('Selling price incl. GST', item.price, price => setItem({...item, price}), {numeric: true})}</View></View>
+          <View style={s.column}>{field('Price incl. GST', item.price, price => setItem({...item, price}), {numeric: true})}</View></View>
         {!!item.list_price && action('Use list price as selling price', () => setItem({...item, price: item.list_price}), true)}
         {catalogEdit ? <>
           {action('Save product', () => submitCatalog(item), false, busy || !status?.billing || !item.description.trim() || !item.hsn || !item.price)}
           {!!catalogEdit.id && action(catalogEdit.archived ? 'Reactivate product' : 'Archive product',
             () => submitCatalog(item, !catalogEdit.archived), true, busy || !status?.billing)}
-        </> : action(edit === undefined ? 'Add to invoice' : 'Update product', () => {
-          const items = [...(currentDraft?.items ?? [])];
-          if (edit === undefined) items.push(item); else items[edit] = item;
-          change({items}); goTab('Billing');
-        }, false, !item.description.trim() || !item.hsn || !item.price)}
+        </> : edit === undefined ? <>
+          {action('Add to invoice', () => saveInvoiceItem(false), false, busy || !item.description.trim() || !item.hsn || !item.price)}
+          {action('Save and add another', () => saveInvoiceItem(true), true, busy || !item.description.trim() || !item.hsn || !item.price, 'plus')}
+        </> : action('Update product', () => saveInvoiceItem(false), false, busy || !item.description.trim() || !item.hsn || !item.price)}
       </>)}</>;
       break;
     case 'Products':
@@ -633,7 +753,7 @@ function Workspace() {
       break;
     case 'Preview':
       content = <>{title('Invoice preview')}{section(<>
-        {description('Draft · ' + currentDraft?.date)}
+        {description('Draft · ' + readableDate(currentDraft?.date ?? ''))}
         <Text style={s.strong}>{currentDraft?.party.name || 'Walk-in customer'}</Text>
         {currentDraft?.items.map((row, index) => <View key={index} style={[s.item, s.row]}>
           <Text style={s.body}>{row.description} · {row.quantity}</Text><Text style={s.body}>{money(preview?.result.lines[index])}</Text>
@@ -647,12 +767,15 @@ function Workspace() {
             <Text style={s.strong}>{money(preview?.result.totals[key])}</Text></View>)}
         {description(preview?.words ?? '')}
       </>)}
-      {description('Development invoice · not for business use')}
-      {action('Finalize invoice', issue, false, busy || !status?.ready)}
-      {!status?.ready && description(status?.reason ?? 'The phone authority is unavailable.')}
-      {status?.paired&&status.authorityHolder==='desktop'&&action('Switch billing to this phone',()=>void update(async()=>{
-        await allowNetwork();return pilot.handover('phone');
-      }),true,busy||!status.connected||!!status.pendingTarget)}
+      {!status?.production && description('Development invoice · not for business use')}
+      {status?.production&&<Pressable accessibilityRole="checkbox" accessibilityState={{checked:productionConfirmed}}
+        onPress={()=>setProductionConfirmed(!productionConfirmed)} style={[s.secondary,s.action]}>
+        <Text style={s.secondaryLabel}>{productionConfirmed?'Confirmed: ordinary domestic goods':'Confirm ordinary domestic goods'}</Text>
+      </Pressable>}
+      {busy && !!issueStage && <Text accessibilityLiveRegion="polite" style={s.label}>{issueStage}</Text>}
+      {action('Finalize invoice', issue, false, busy || !canFinalizeConnected || (!!status?.production&&!productionConfirmed))}
+      {!canFinalizeConnected && description(status?.reason ?? 'Billing authority is currently unavailable.')}
+      {canFinalizeConnected && status?.paired && status?.authorityHolder === 'desktop' && !status?.connected && !status?.networkAvailable && description('Windows holds the shared invoice series. Reconnect to transfer billing to this phone. You can save this draft offline.')}
       {status?.confirmDateRequired&&action('Confirm '+readableDate(status.day),()=>void update(()=>pilot.confirmStandaloneClock(status.day)),true,busy)}
       {action('Back to Billing', () => goTab('Billing'), true)}
       </>;
@@ -673,11 +796,6 @@ function Workspace() {
         {([['Open','Download'],['Share','Print']] as const).map(labels=><View key={labels[0]} style={[s.row,{alignItems:'stretch'}]}>{labels.map(value=>
           <View key={value} style={{flex:1,minWidth:130}}>{action(value+' PDF',()=>pdf(selected,value.toLowerCase()),value!=='Open',busy||!['ready','cached','retry'].includes(archive(selected.id)??'')||(archive(selected.id)==='ready'&&!status?.connected),value==='Open'?'invoices':value.toLowerCase(),true)}</View>)}</View>)}
         {pdfBusy==='download'&&<Text accessibilityLiveRegion="polite" style={s.label}>Downloading and verifying original PDF…</Text>}
-        {downloaded?.id===selected.id&&<View style={s.feedback}>
-          <View style={{flex:1,minWidth:100}}><Text accessibilityLiveRegion="polite" style={s.strong}>PDF downloaded</Text>{description(downloaded.name)}</View>
-          {action('Open',()=>void update(()=>pilot.downloadedPdf(false)),true,busy,'invoices')}
-          {action('Share',()=>void update(()=>pilot.downloadedPdf(true)),true,busy,'share')}
-        </View>}
         {section(<>{sectionTitle('Original invoice')}
           {thumbnail?<Pressable accessibilityRole="button" accessibilityLabel="Open original PDF preview" onPress={()=>pdf(selected,'open')}>
             <Image source={{uri:'data:image/png;base64,'+thumbnail.data}} resizeMode="contain" style={{width:'100%',aspectRatio:thumbnail.ratio,backgroundColor:'#FFFFFF'}}/>
@@ -685,7 +803,7 @@ function Workspace() {
         </>)}
         <View style={s.row}>{action('New invoice',newBill,false,busy,'plus',true)}{action('Invoice Book',()=>goTab('Invoices'),true,false,undefined,true)}</View></>:title('Invoice Book');
       break;
-    case 'Settings':
+    case 'Settings': {
       content=<>{title('Settings')}
         {section(<>{sectionTitle('Appearance')}<View style={s.segmented}>
           {(['light','dark','system'] as const).map(mode=><Pressable key={mode} accessibilityRole="radio"
@@ -696,16 +814,40 @@ function Workspace() {
         </View></>)}
         {section(<>{sectionTitle('Business tools')}
           {settingsRow('Business Profile','user',()=>show('Business Profile'),status?.allowStandaloneProfile&&!status?.paired?(status?.profileConfigured?'Editable · standalone profile':'Setup required'):'Read only · managed on Windows')}
+          {settingsRow('Documents and Storage','download',()=>show('Documents and Storage'),'PDF export destination')}
           {settingsRow('Invoice Settings','invoices',()=>show('Invoice Settings'),status?.numbering?.next?`Next ${status.numbering.next} · FY ${status.numbering.label}`:'Numbering & format')}
           {settingsRow('Products','box',()=>show('Products'))}{settingsRow('Customers','user',()=>show('Customers'))}</>)}
         {section(<>{sectionTitle('Connection and support')}
-          {settingsRow('Desktop Link','desktop',()=>show('Desktop Link'),syncLabel)}
+          {!status?.production&&settingsRow('Desktop Link','desktop',()=>show('Desktop Link'),status?.standalone?'Optional desktop connection':syncLabel)}
           {settingsRow('Software Updates','download',()=>show('Software Updates'))}
           {settingsRow('Diagnostic Report','info',()=>show('Diagnostic Report'))}{settingsRow('About','info',()=>show('About'))}</>)}</>;
       break;
+    }
+    case 'Documents and Storage':
+      content=<>{title('Documents and Storage')}{section(<>
+        {sectionTitle('PDF export destination')}
+        <Text style={s.strong}>{documentFolder?.folder ?? 'Loading folder…'}</Text>
+        {description('Original invoices remain in the protected app archive. Downloads are separate verified copies.')}
+        {documentFolder?.valid===false&&<Text style={s.warning}>The selected folder is unavailable. Choose it again or restore the default.</Text>}
+        {action('Choose folder',()=>void changeDocumentFolder(false),false,folderBusy)}
+        {action('Restore default',()=>void changeDocumentFolder(true),true,folderBusy||!documentFolder?.custom)}
+      </>)}
+      {section(<>
+        {sectionTitle('Recovery copies')}
+        {editionId==='public'||status?.production?<>
+          {description('Create an encrypted recovery copy for a standalone ledger, or verify a previous copy without restoring invoice authority. Keep the passphrase and file separately.')}
+          {field('Recovery passphrase',recoveryPassword,setRecoveryPassword,{secure:true})}
+          {status?.standalone&&field('Confirm passphrase for new copy',recoveryConfirm,setRecoveryConfirm,{secure:true})}
+          {status?.standalone&&action('Save recovery copy',()=>void recoveryFile(true),false,
+            busy||recoveryBusy||recoveryPassword.length<12||recoveryPassword!==recoveryConfirm)}
+          {action('Verify recovery copy',()=>void recoveryFile(false),true,busy||recoveryBusy||recoveryPassword.length<12)}
+          {recoveryResult&&description('Verified: '+recoveryResult.receipts+' receipts, '+recoveryResult.originals+' original PDFs. Numbering authority has not been restored.')}
+        </>:description('Synchronize your phone and create verified recovery copies in Windows Data Vault.')}
+      </>)}</>;
+      break;
     case 'Business Profile':
       content=<>{title('Business Profile')}{(status?.allowStandaloneProfile&&!status?.paired)?section(<>
-        {description('Development profile · production billing requires approval.')}
+        {!status?.production&&description('Development profile · production billing requires approval.')}
         {field('Business name',profName,setProfName)}
         {field('Business GSTIN',profGstin,setProfGstin)}
         {field('Address',profAddress,setProfAddress,{multiline:true})}
@@ -717,7 +859,7 @@ function Workspace() {
           if(profInitKey!==String(status?.profileRevision??0))throw Error('The business profile changed. Reopen Settings and review before saving.');
           const saved=await pilot.saveProfile(JSON.stringify({
             name:profName.trim(),gstin:profGstin.trim().toUpperCase(),address:profAddress.trim(),
-            phone:profPhone.trim(),state:profState,series:'TST',bank:profBank.trim(),terms:profTerms.trim(),
+            phone:profPhone.trim(),state:profState,series:status?.production?'INV':'TST',bank:profBank.trim(),terms:profTerms.trim(),
           }));
           setProfInitKey('');
           setNotice('Business profile saved.');
@@ -838,7 +980,7 @@ function Workspace() {
       </>)}</>;
       break;
     case 'Saved drafts':
-      content=<>{title('Saved drafts')}{description('Select a saved invoice to continue billing. New invoices keep earlier drafts.')}</>;
+      content=<>{title('Saved drafts')}</>;
       break;
     case 'Catalog conflict': {
       const review=conflictReview;
@@ -866,7 +1008,7 @@ function Workspace() {
       break;
     }
     case 'Software Updates': {
-      const appVersion = status?.appVersion || pilot?.appVersion || '1.0.0-rc6';
+      const appVersion = status?.appVersion || pilot?.appVersion || '1.0.0-rc7';
       content=<>{title('Software Updates')}{section(<>
         {description('Current version')}<Text style={s.value}>{appVersion}</Text>
         {description('Last successful check: '+(pilotUpdate?.checked||'Not checked'))}
@@ -887,9 +1029,9 @@ function Workspace() {
       </>)}</>;
       break;
     case 'About': {
-      const appVersion = status?.appVersion || pilot?.appVersion || '1.0.0-rc6';
+      const appVersion = status?.appVersion || pilot?.appVersion || '1.0.0-rc7';
       content=<>{title('About')}{section(<><Image accessible={false} source={{uri:'pilot_mark'}} style={[s.brandMark, editionId === 'public' && {tintColor: undefined}]} resizeMode="contain"/>
-        <Text style={s.strong}>{brand}</Text>{description(`GST Billing Studio · ${editionLabel}`)}{description(`${appVersion} · Local-first · GST Invoice v1.2`)}{description('Every bill. Every detail.')}{description('Complex engineering. Simple billing.')}{description('Soft Precision · Development edition')}</>)}</>;
+        <Text style={s.strong}>{brand}</Text>{description(`GST Billing Studio · ${editionLabel}`)}{description(`${appVersion} · Local-first · GST Invoice v1.2`)}{description('Every bill. Every detail.')}{description('Complex engineering. Simple billing.')}{description(status?.production ? 'Soft Precision' : 'Soft Precision · Release candidate')}</>)}</>;
       break;
     }
   }
@@ -902,38 +1044,51 @@ function Workspace() {
     }
     if (screen === 'Saved drafts') {
       const saved=row as SavedDraft;
-      return <View style={s.catalogCard}><View style={{flex:1,gap:4}}>
-        <Text style={s.strong}>{saved.customer||'Walk-in customer'}</Text>
-        {description(readableDate(saved.date)+' · '+saved.itemCount+' items')}
-      </View>{action('Resume',()=>resumeBill(saved.id),true,busy)}</View>;
+      const label=saved.customer||'Unnamed draft';
+      return <View style={[s.catalogCard,{paddingVertical:10}]}>
+        <View style={{flex:1,gap:2}}>
+          <Text style={s.strong} numberOfLines={1}>{label}</Text>
+          {description(readableDate(saved.date)+' · '+itemCountLabel(saved.itemCount))}
+        </View>
+        {pillAction('Resume',()=>resumeBill(saved.id),busy)}
+        {iconBtn('trash','Delete draft '+label,()=>setDeleteTarget(saved),busy)}
+      </View>;
     }
     if (screen === 'Products') {
       const product = row as CatalogItem;
-      return <View style={s.catalogCard}>
-        <View style={{flex:1,gap:4}}><Text style={s.strong}>{product.description}</Text><Text style={s.amount}>₹{product.price}</Text>
-          {description('HSN '+product.hsn+' · '+product.rate+'% GST · '+product.unit)}
-          {product.archived && description('Archived')}{product.pending && description('Pending synchronization')}
-        </View>
-        <View style={{gap:6,maxWidth:'44%'}}>
-          {origin==='Billing' && !product.archived && action('Use', () => {
+      const selectable = origin==='Billing' && !product.archived;
+      const canEdit = !!status?.billing && !product.pending;
+      return <View style={[s.catalogCard,{paddingVertical:10}]}>
+        <Pressable accessibilityRole="button" accessibilityLabel={(selectable?'Select ':'Edit ')+product.description}
+          disabled={!selectable && !canEdit}
+          onPress={selectable ? () => {
             setCatalogEdit(undefined); setItem({...product, quantity:item.quantity}); popScreen();
-          }, false,false,undefined,false,'Use '+product.description)}
-          {action('Edit', () => editProduct(product), true, !status?.billing || !!product.pending,undefined,false,'Edit '+product.description)}
-        </View>
+          } : () => editProduct(product)}
+          style={({pressed})=>[{flex:1,gap:2},pressed&&{opacity:.72}]}>
+          <View style={[s.row,{flexWrap:'nowrap'}]}>
+            <Text style={[s.strong,{flex:1}]} numberOfLines={1}>{product.description}</Text>
+            <Text style={s.amount}>₹{product.price}</Text>
+          </View>
+          {description('HSN '+product.hsn+' · '+product.rate+'% GST · '+product.unit+(product.archived?' · Archived':product.pending?' · Sync pending':''))}
+        </Pressable>
+        {iconBtn('edit', 'Edit '+product.description, () => editProduct(product), !canEdit)}
       </View>;
     }
     const customer = row as CatalogParty;
-    return <View style={s.catalogCard}>
-      <View style={{flex:1,gap:4}}><Text style={s.strong}>{customer.name || 'Customer'}</Text>
-        {!!customer.mobile&&description(customer.mobile)}{!!customer.gstin&&description('GSTIN '+customer.gstin)}
-        {customer.archived && description('Archived')}{customer.pending && description('Pending synchronization')}
-      </View>
-      <View style={{gap:6,maxWidth:'44%'}}>
-        {origin==='Billing' && !customer.archived && action('Use', () => {
+    const selectable = origin==='Billing' && !customer.archived;
+    const canEdit = !!status?.billing && !customer.pending;
+    const nameLabel = customer.name || 'Customer';
+    return <View style={[s.catalogCard,{paddingVertical:10}]}>
+      <Pressable accessibilityRole="button" accessibilityLabel={(selectable?'Select ':'Edit ')+nameLabel}
+        disabled={!selectable && !canEdit}
+        onPress={selectable ? () => {
           change({party:{name:customer.name,address:customer.address,gstin:customer.gstin,mobile:customer.mobile}}); goTab('Billing');
-        }, false,false,undefined,false,'Use '+(customer.name||'customer'))}
-        {action('Edit', () => editCustomer(customer), true, !status?.billing || !!customer.pending,undefined,false,'Edit '+(customer.name||'customer'))}
-      </View>
+        } : () => editCustomer(customer)}
+        style={({pressed})=>[{flex:1,gap:2},pressed&&{opacity:.72}]}>
+        <Text style={s.strong} numberOfLines={1}>{nameLabel}</Text>
+        {(!!customer.mobile||!!customer.gstin||customer.archived||customer.pending)&&description([customer.mobile,customer.gstin?'GSTIN '+customer.gstin:'',customer.archived?'Archived':'',customer.pending?'Sync pending':''].filter(Boolean).join(' · '))}
+      </Pressable>
+      {iconBtn('edit', 'Edit '+nameLabel, () => editCustomer(customer), !canEdit)}
     </View>;
   };
   const pager = <View style={s.row}>
@@ -963,18 +1118,35 @@ function Workspace() {
       {paged?<FlatList key={screen} data={page.rows} keyExtractor={row=>row.id} renderItem={({item:row,index})=>renderLibraryRow(row,index)}
         contentContainerStyle={bodyStyle} refreshControl={refreshControl} keyboardShouldPersistTaps="handled" ListHeaderComponent={<View style={{gap:12}}>{content}</View>}
         ListEmptyComponent={description(pageLoading?'Loading…':pageError?'Could not load records. Reopen this screen to retry.':'No matching records.')}
-        ListFooterComponent={<View style={{gap:10}}>{pager}</View>}
+        ListFooterComponent={(offset>0||page.more)?<View style={{gap:10}}>{pager}</View>:undefined}
         initialNumToRender={8} windowSize={5}/>
       :<ScrollView contentContainerStyle={bodyStyle} refreshControl={refreshControl} keyboardShouldPersistTaps="handled">{content}</ScrollView>}
     </KeyboardAvoidingView></Animated.View>
     {showSummary&&<View style={[s.summary,{bottom:insets.bottom+bottomGap+navHeight+6}]} onLayout={e=>setSummaryHeight(e.nativeEvent.layout.height)}>
-      <View style={{flex:1,minWidth:104,gap:2}}>{description('Grand total · '+currentDraft!.items.length+(currentDraft!.items.length===1?' item':' items'))}<Text style={s.amount}>{currentDraft!.items.length?money(billTotals?.totals.gross):money(0)}</Text></View>
+      <View style={{flex:1,minWidth:104,gap:2}}>{description('Grand total · '+itemCountLabel(currentDraft!.items.length))}<Text style={s.amount}>{currentDraft!.items.length?money(billTotals?.totals.gross):money(0)}</Text></View>
       {action('Review invoice',review,false,busy||!currentDraft!.items.length,undefined)}
     </View>}
     {!keyboardOpen&&<View style={[s.navigation,{bottom:insets.bottom+bottomGap}]} accessibilityRole="tablist" onLayout={e=>setNavHeight(e.nativeEvent.layout.height)}>
-      {tabs.map(tab=><Pressable key={tab} accessibilityRole="tab" accessibilityState={{selected:destination===tab}} onPress={()=>goTab(tab)} style={({pressed})=>[s.navButton,destination===tab&&s.navActive,pressed&&{opacity:.75}]}>
-        <Icon name={tab.toLowerCase()} color={destination===tab?theme.onPrimary:theme.primary} size={22}/><Text style={[s.navLabel,destination===tab&&s.navSelected]}>{tab}</Text></Pressable>)}
+      {(['Home','Billing'] as const).map(tab=><NavTab key={tab} name={tab.toLowerCase()} label={tab} selected={destination===tab} onPress={()=>goTab(tab)} theme={theme} reduce={reduce}/>)}
+      <Pressable key="new-invoice" accessibilityRole="button" accessibilityLabel="New invoice" disabled={busy||!status} onPress={newBill}
+        style={({pressed})=>[s.navCenter,(busy||!status)&&s.disabled,pressed&&{opacity:.82}]}>
+        <Icon name="plus" color={theme.onPrimary} size={22}/>
+      </Pressable>
+      {(['Invoices','Settings'] as const).map(tab=><NavTab key={tab} name={tab.toLowerCase()} label={tab} selected={destination===tab} onPress={()=>goTab(tab)} theme={theme} reduce={reduce}/>)}
     </View>}
+    <Modal visible={!!deleteTarget} transparent statusBarTranslucent navigationBarTranslucent animationType="none" onRequestClose={()=>setDeleteTarget(undefined)}>
+      <View style={{flex:1,justifyContent:'center',alignItems:'center',padding:24,backgroundColor:'#00000080'}}>
+        <Pressable style={StyleSheet.absoluteFill} accessible={false} onPress={()=>setDeleteTarget(undefined)}/>
+        <View accessibilityViewIsModal style={s.modalCard}>
+          <Text accessibilityRole="header" style={s.sectionHeading}>Delete draft?</Text>
+          <Text style={s.body}>Remove saved draft for {deleteTarget?.customer||'Unnamed draft'} ({itemCountLabel(deleteTarget?.itemCount??0)}). Issued invoices and invoice numbers are unaffected.</Text>
+          <View style={[s.row,{justifyContent:'flex-end'}]}>
+            {action('Cancel',()=>setDeleteTarget(undefined),true,busy)}
+            {action('Delete',confirmDeleteDraft,false,busy,'trash')}
+          </View>
+        </View>
+      </View>
+    </Modal>
   </SafeAreaView>;
 }
 

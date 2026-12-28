@@ -241,6 +241,9 @@ class IntegratedWitness(Witness):
         super().__init__(root, seed, common_name=cname)
         self.deadline = 0
         self.wake_condition = Condition()
+        self.authority_condition = Condition()
+        self.seal_lock = Lock()
+        self._needs_seal_after_commit = False
         self.wake_revision = str(uuid4())
         self.wait_slot = Lock()
         self.local_issue_lock = Lock()
@@ -294,13 +297,15 @@ class IntegratedWitness(Witness):
             'pin': self.pin, 'holder': row[0], 'revision': row[1], 'head': row[2], 'cursor': row[3],
         }).encode('utf-8')
         from counter.dpapi import _write_atomic
-        _write_atomic(self.seal_path, protect_bytes(payload, SEAL_ENTROPY, description='COUNTER-037 Authority Seal'))
+        with self.seal_lock:
+            _write_atomic(self.seal_path, protect_bytes(payload, SEAL_ENTROPY, description='COUNTER-037 Authority Seal'))
 
     def _verify_seal(self, db):
         if sys.platform != 'win32' or not self.seal_path.is_file():
             return ''
         try:
-            data = json.loads(unprotect_bytes(self.seal_path.read_bytes(), SEAL_ENTROPY).decode('utf-8'))
+            with self.seal_lock:
+                data = json.loads(unprotect_bytes(self.seal_path.read_bytes(), SEAL_ENTROPY).decode('utf-8'))
             row = db.execute('SELECT holder,revision,head,cursor FROM authority_state WHERE id=1').fetchone()
             if data.get('pin') != self.pin:
                 return 'Authority seal belongs to a different desktop identity. Explicit recovery is required.'
@@ -327,6 +332,8 @@ class IntegratedWitness(Witness):
                  detail, datetime.now(timezone.utc).isoformat()),
             )
             cdb.execute('INSERT OR REPLACE INTO authority_diagnostic VALUES(1,?)', (detail,))
+        with self.authority_condition:
+            self.authority_condition.notify_all()
 
     def unresolved_conflicts(self, db):
         rows = db.execute(
@@ -523,7 +530,10 @@ class IntegratedWitness(Witness):
         message = json.loads(payload)
         is_v2 = message.get('authorityProtocol', 1) >= AUTHORITY_PROTOCOL
         try:
-            return self._accept_tx(payload, signature, message, is_v2)
+            reply = self._accept_tx(payload, signature, message, is_v2)
+            with self.authority_condition:
+                self.authority_condition.notify_all()
+            return reply
         except _ConflictDetected as err:
             self.record_conflict(*err.args_data)
             raise BillingError(err.args_data[-1]) from None
@@ -601,8 +611,6 @@ class IntegratedWitness(Witness):
 
             if is_v2:
                 db.execute('UPDATE authority_state SET peer_cursor=?,head=?,cursor=? WHERE id=1', (phone_cursor, head, cursor))
-                if cursor > held_cursor:
-                    self._seal_authority(db)
             requests = db.execute('''SELECT requests.id, day FROM requests LEFT JOIN receipts
                 ON receipts.uuid=requests.id WHERE receipts.uuid IS NULL AND day=? ORDER BY requests.rowid LIMIT 30''',
                                   (self.today(),)).fetchall()
@@ -616,6 +624,10 @@ class IntegratedWitness(Witness):
             reply = self.decorate_reply(db, message, base_reply, peer_key=peer_key, epoch=epoch_val)
             db.execute('UPDATE link_settings SET last_sync=? WHERE id=1 AND revoked=0',
                        (datetime.now(timezone.utc).isoformat(),))
+            db.commit()
+            if (is_v2 and cursor > held_cursor) or reply.get('handoverGrant') or getattr(self, '_needs_seal_after_commit', False):
+                self._needs_seal_after_commit = False
+                self._seal_authority(db)
             return reply
 
     def _import_v2_receipt(self, db, entry, receipt, auth, is_v2):
@@ -770,7 +782,7 @@ class IntegratedWitness(Witness):
                 "UPDATE authority_state SET holder='desktop',revision=1,grant_id=?,head=?,cursor=?,pending_target='',updated=? WHERE id=1",
                 (ack['grantId'], head, cursor, datetime.now(timezone.utc).isoformat()),
             )
-            self._seal_authority(db)
+            self._needs_seal_after_commit = True
 
     def _grant_to_phone(self, db, epoch, peer_key, ready, cursor, head):
         auth = self.authority_summary(db)
@@ -808,7 +820,7 @@ class IntegratedWitness(Witness):
             'INSERT INTO authority_handover VALUES(?,?,?,?,?,?,?,?)',
             (grant_id, 'desktop->phone', next_rev, cursor, head, canonical(grant), sig, now_iso),
         )
-        self._seal_authority(db)
+        self._needs_seal_after_commit = True
         return {**grant, 'signature': sig}
 
     def _accept_handover_grant_to_desktop(self, db, epoch, peer_key, grant, cursor, head):
@@ -835,7 +847,7 @@ class IntegratedWitness(Witness):
             'INSERT OR IGNORE INTO authority_handover VALUES(?,?,?,?,?,?,?,?)',
             (grant_id, 'phone->desktop', next_rev, cursor, head, canonical(expected), grant['signature'], now_iso),
         )
-        self._seal_authority(db)
+        self._needs_seal_after_commit = True
 
     def decorate_reply(self, db, message, reply, *, peer_key=None, epoch=None):
         self.record_proposal(db, message, reply)
@@ -1450,6 +1462,7 @@ class MobileLink:
         return json.loads(row[0]) if row else None
 
     def finalize_bill(self, billing, raw):
+        from .web import ADDRESS_WARNING, party_address_fits
         auth = self.authority_status()
         if auth['sealError']:
             raise BillingError(auth['sealError'])
@@ -1463,7 +1476,82 @@ class MobileLink:
             return self.queue_bill(billing, raw)
         if auth['revision'] == 0:
             raise BillingError('Connect Desktop Link once with your phone so Windows can activate local billing.')
-        raise BillingError('Phone currently holds billing authority. Save draft locally, or connect Phone and switch billing to Windows.')
+
+        draft, profile, _ = final_values(raw, billing.store.profile())
+        require(profile['series'] == billing.series and not draft.get('correction_of'),
+                'Configure the business for this store before issuing.')
+        require(party_address_fits(party_data(draft['party'])['address']), ADDRESS_WARNING)
+        key = draft['id']
+        existing_invoice = billing.store.invoice(key)
+        if existing_invoice:
+            return self._finish_local_archive(billing, existing_invoice['id'])
+        previous = billing.store.get_draft(key)
+        if previous is not None:
+            require(previous == draft and raw.get('saved_revision') == draft['revision'],
+                    'Save the current draft before finalizing.')
+
+        if self.server is None:
+            self.next_network_check = 0
+            try:
+                self.refresh_network()
+            except (OSError, ValueError):
+                pass
+        if self.server is None:
+            raise BillingError('Phone currently holds billing authority and Desktop Link is unavailable. Connect Desktop Link with Phone open, or finalize on Phone.')
+
+        started_auto_handover = False
+        with closing(self.witness.connect()) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            auth = self.witness.authority_summary(db)
+            if auth['holder'] == 'phone':
+                today_pending = db.execute(
+                    "SELECT 1 FROM billing_requests LEFT JOIN receipts USING(uuid) WHERE receipts.uuid IS NULL AND day=? LIMIT 1",
+                    (self.witness.today(),),
+                ).fetchone()
+                require(not today_pending, 'Complete or clear today’s queued phone request before finalizing on Windows.')
+                last_sync = db.execute('SELECT last_sync FROM link_settings WHERE id=1').fetchone()[0]
+                if not auth['pendingTarget']:
+                    db.execute("UPDATE authority_state SET pending_target='desktop' WHERE id=1")
+                    started_auto_handover = True
+            else:
+                last_sync = None
+
+        if auth['holder'] == 'phone':
+            self.witness.notify_phone()
+            wait_seconds = 8.0 if (self.fresh_exchange(last_sync, 55) or self.witness.wait_slot.locked()) else 4.5
+            deadline = monotonic() + wait_seconds
+            last_nudge = monotonic()
+            while monotonic() < deadline:
+                current = self.authority_status()
+                if (current['holder'] == 'desktop' or current['conflictCount'] > 0
+                        or current['revoked'] or current['sealError']):
+                    break
+                if monotonic() - last_nudge >= 1.0:
+                    self.witness.notify_phone()
+                    last_nudge = monotonic()
+                with self.witness.authority_condition:
+                    remaining = deadline - monotonic()
+                    if remaining > 0:
+                        self.witness.authority_condition.wait(timeout=min(0.25, remaining))
+
+        current = self.authority_status()
+        if current['sealError']:
+            raise BillingError(current['sealError'])
+        if current['conflictCount'] > 0:
+            raise BillingError('Conflicting financial history requires review in Desktop Link before finalizing.')
+        if current['revoked']:
+            raise BillingError('Desktop Link access is revoked. Complete explicit recovery before issuing.')
+        if current['holder'] == 'desktop':
+            self.drain(billing)
+            return self.issue_local(billing, raw)
+
+        if started_auto_handover:
+            with closing(self.witness.connect()) as db, db:
+                db.execute('BEGIN IMMEDIATE')
+                row = db.execute('SELECT holder, pending_target FROM authority_state WHERE id=1').fetchone()
+                if row and row[0] == 'phone' and row[1] == 'desktop':
+                    db.execute("UPDATE authority_state SET pending_target='' WHERE id=1")
+        raise BillingError('Phone currently holds billing authority and is currently unreachable. Bring COUNTER Mobile to foreground on Desktop Link, or finalize directly on Phone.')
 
     def ensure_desktop_archive(self, billing, invoice):
         if invoice is None or invoice['document']['status'] != 'ready':
@@ -1573,6 +1661,7 @@ class MobileLink:
                         'UPDATE authority_state SET head=?,cursor=?,updated=? WHERE id=1',
                         (digest, cursor + 1, issued_at),
                     )
+                    db.commit()
                     self.witness._seal_authority(db)
             if not store.invoice(key):
                 r_draft, r_profile, r_result = final_values(receipt['draft'], receipt['profile'])

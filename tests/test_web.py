@@ -54,6 +54,51 @@ class BufferedConnection:
         pass
 
 
+class DesktopLifecycleTests(unittest.TestCase):
+    def test_closed_parent_channel_is_a_normal_worker_shutdown_signal(self):
+        from PySide6.QtNetwork import QLocalSocket
+        from counter.web import DesktopChannelClosed, LocalServer
+        from unittest.mock import Mock
+        maintain = Mock()
+        channel = SimpleNamespace(waitForReadyRead=lambda timeout: False,
+                                  state=lambda: QLocalSocket.LocalSocketState.UnconnectedState)
+        server = SimpleNamespace(desktop_channel=channel, maintain=maintain)
+        with self.assertRaises(DesktopChannelClosed):
+            LocalServer.service_actions(server)
+        maintain.assert_not_called()
+        channel.state = lambda: QLocalSocket.LocalSocketState.ConnectedState
+        LocalServer.service_actions(server)
+        maintain.assert_called_once()
+
+    def test_save_as_cancel_and_collision_do_not_overwrite_existing_export(self):
+        from counter.web_desktop import Window
+        from unittest.mock import Mock
+        with TemporaryDirectory() as work:
+            folder = Path(work).resolve()
+            existing = folder / 'Invoice.pdf'
+            existing.write_bytes(b'original')
+            host = SimpleNamespace(requests=SimpleNamespace(token=b'token'),
+                                   export_folder=lambda: folder, notify_download=Mock())
+            for selected in ('', str(existing), str(folder / 'Wrong.xlsx')):
+                with self.subTest(selected=selected), patch(
+                        'counter.web_desktop.QFileDialog.getSaveFileName', return_value=(selected, '')):
+                    download = Mock()
+                    download.downloadFileName.return_value = 'Invoice.pdf'
+                    Window.download(host, folder, download)
+                    download.cancel.assert_called_once()
+                    download.accept.assert_not_called()
+                    self.assertEqual(existing.read_bytes(), b'original')
+            target = folder / 'New.pdf'
+            with patch('counter.web_desktop.QFileDialog.getSaveFileName', return_value=(str(target), '')):
+                download = Mock()
+                download.downloadFileName.return_value = 'Invoice.pdf'
+                host.download_finished = Mock()
+                Window.download(host, folder, download)
+                download.setDownloadDirectory.assert_called_once_with(str(folder))
+                download.setDownloadFileName.assert_called_once_with(target.name)
+                download.accept.assert_called_once()
+
+
 class WebTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -392,6 +437,15 @@ class WebTests(unittest.TestCase):
             self.assertEqual(profile['series'], 'INV')
             self.assertFalse(self.store.setting('production_activation'))
             self.assertEqual(self.call('api/activate-production', {'confirmed': True})[0].status, 422)
+            for malformed in (
+                {'state': profile['state']},
+                {'state': profile['state'], 'revision': '', 'goods': {'9506': 18}},
+                {'state': profile['state'], 'revision': 'unapproved', 'goods': {'9506': 12}},
+                {'state': profile['state'], 'revision': 'unapproved', 'goods': {'invalid': 18}},
+            ):
+                with patch('counter.operating.PRODUCTION_POLICY', {profile['gstin']: malformed}):
+                    self.assertEqual(self.call('api/activate-production', {'confirmed': True})[0].status, 422)
+                    self.assertFalse(production.setting('production_activation'))
             draft = {**self.draft(), 'transaction': 'ordinary-domestic-goods'}
             self.api('save', {**draft, 'base_revision': 0})
             self.assertEqual(self.call('api/finalize', {**draft, 'saved_revision': draft['revision']})[0].status, 422)

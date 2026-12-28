@@ -12,7 +12,7 @@ from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
 from uuid import UUID
 
-from PySide6.QtCore import QLockFile, QProcess, QProcessEnvironment, QTimer, QUrl
+from PySide6.QtCore import QLockFile, QProcess, QProcessEnvironment, QSettings, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QIcon, QKeySequence, QShortcut
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWebEngineCore import QWebEngineDownloadRequest, QWebEnginePage, QWebEngineProfile, QWebEngineUrlRequestInterceptor
@@ -86,6 +86,7 @@ class Window(QMainWindow):
         self.update_requested = False
         self.update_handoff = None
         self.completed_downloads = {}
+        self.export_settings = QSettings("COUNTER-037", QApplication.applicationName())
         self.profile = QWebEngineProfile(self)
         self.requests = LocalRequests(url, self.profile, token)
         self.profile.setUrlRequestInterceptor(self.requests)
@@ -99,23 +100,52 @@ class Window(QMainWindow):
             self.fullscreen_shortcut.activated.connect(self.toggle_fullscreen)
         self.view.load(QUrl(url))
 
+    def export_folder(self):
+        selected = self.export_settings.value('documents/exportFolder', '', str)
+        if not selected:
+            return downloads_folder()
+        folder = Path(selected)
+        require(folder.is_absolute() and folder.is_dir() and folder.resolve() == folder,
+                'The selected folder is unavailable. Choose another folder or restore the default.')
+        return folder
+
+    def send_export_folder(self):
+        selected = self.export_settings.value('documents/exportFolder', '', str)
+        try:
+            data = {'folder': str(self.export_folder()), 'valid': True}
+        except (OSError, BillingError):
+            data = {'folder': selected, 'valid': False}
+        self.page.runJavaScript(
+            f"document.dispatchEvent(new CustomEvent('counter:export-folder', {{detail: {json.dumps(data)}}}));")
+
     def download(self, root, download):
         try:
-            folder = downloads_folder() if self.requests.token else Documents(root).folder('downloads', create=True)
+            folder = self.export_folder() if self.requests.token else Documents(root).folder('downloads', create=True)
             name = Path(download.downloadFileName()).name
             require(name not in ('', '.', '..') and ':' not in name and (folder / name).resolve() == folder / name,
                     'The download path is redirected or invalid.')
             target = folder / name
             if target.exists():
                 target = target.with_stem(f'{target.stem} - {token_hex(4)}')
-            require(not target.exists() and target.resolve() == target, 'The destination already exists.')
+            if self.requests.token:
+                save_name, _ = QFileDialog.getSaveFileName(
+                    self, 'Save exported document', str(target), '',
+                    options=QFileDialog.Option.DontConfirmOverwrite)
+                if not save_name:
+                    download.cancel()
+                    return
+                target = Path(save_name).absolute()
+                folder = target.parent
+            require(not target.exists() and target.resolve() == target and folder.is_dir(),
+                    'Choose a new file in an existing, accessible folder.')
+            require(target.suffix.casefold() == Path(name).suffix.casefold(), 'Keep the original file extension.')
             download.setDownloadDirectory(str(folder))
             download.setDownloadFileName(target.name)
             download.isFinishedChanged.connect(lambda: self.download_finished(download, target))
             download.accept()
         except (OSError, BillingError):
             download.cancel()
-            self.notify_download('Export failed. Check the Downloads folder and try again.', error=True)
+            self.notify_download('Export failed. Choose a new file in an accessible folder and retry.', error=True)
 
     def notify_download(self, text, *, error=False, token=None):
         payload = json.dumps({'text': text, 'error': error, 'downloadToken': token})
@@ -133,8 +163,11 @@ class Window(QMainWindow):
                     target.stat().st_size == download.receivedBytes(),
                     'The exported file could not be verified.')
         except (OSError, BillingError):
-            self.notify_download('Export failed. Check the Downloads folder and try again.', error=True)
+            self.notify_download('Export failed. Choose a new file in an accessible folder and retry.', error=True)
             return
+        if self.requests.token:
+            self.export_settings.setValue('documents/exportFolder', str(target.parent))
+            self.export_settings.sync()
         token = token_hex(16)
         self.completed_downloads[token] = target
         while len(self.completed_downloads) > 16:
@@ -221,6 +254,31 @@ class Window(QMainWindow):
             if approval == QMessageBox.StandardButton.Yes:
                 self.update_requested = True
                 self.begin_close()
+            return
+        if self.requests.token and path in ('/desktop-command/export-folder', '/desktop-command/export-pick',
+                                             '/desktop-command/export-reset', '/desktop-command/export-open'):
+            if self.closing or self.printing:
+                return
+            try:
+                if path == '/desktop-command/export-pick':
+                    try:
+                        start = str(self.export_folder())
+                    except (OSError, BillingError):
+                        start = str(downloads_folder())
+                    chosen = QFileDialog.getExistingDirectory(self, 'Choose document export folder', start)
+                    if chosen:
+                        candidate = Path(chosen).resolve(strict=True)
+                        require(candidate.is_dir(), 'Choose an existing folder.')
+                        self.export_settings.setValue('documents/exportFolder', str(candidate))
+                elif path == '/desktop-command/export-reset':
+                    self.export_settings.remove('documents/exportFolder')
+                elif path == '/desktop-command/export-open':
+                    require(QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.export_folder()))),
+                            'The export folder could not be opened.')
+                self.export_settings.sync()
+            except (OSError, BillingError):
+                self.notify_download('The folder is unavailable. Choose an accessible folder.', error=True)
+            self.send_export_folder()
             return
         if path == '/desktop-command/pick-secondary' and self.requests.token and not (self.printing or self.closing):
             chosen = QFileDialog.getExistingDirectory(self, 'Choose secondary backup folder')

@@ -27,7 +27,10 @@ import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
 import javax.net.ssl.X509TrustManager
 
-internal class DesktopLinkIssue(message: String) : IOException(message)
+open internal class DesktopLinkIssue(message: String) : IOException(message)
+internal class EnrollmentRejected : DesktopLinkIssue("The desktop rejected pairing. Check whether it already has a trusted device or the pairing code expired.")
+internal class EnrollmentNotSent : DesktopLinkIssue("The desktop could not be reached before sending the pairing request. Check Desktop Link and try again.")
+internal class DesktopUnavailable(message: String) : IOException(message)
 
 internal class WitnessRejected : IOException("The desktop rejected the ledger checkpoint. Issuance is locked.")
 
@@ -80,7 +83,22 @@ internal class PilotLink(private val context: Context, private val ledger: Pilot
         val enrollment = ledger.beginEnrollment(endpoint)
         val body = JSONObject().put("epoch", enrollment.epoch).put("peer", ledger.publicKey())
             .put("token", token).put("authorityProtocol", 2).put("edition", BuildConfig.EDITION_ID)
-        val reply = post(endpoint, "/pilot/enroll", body)
+        val reply = try {
+            post(endpoint, "/pilot/enroll", body)
+        } catch (rejected: DesktopLinkIssue) {
+            // A definitive authenticated rejection or an unsent request can restore
+            // empty public setup. After any possibly transmitted request, retain the
+            // checkpoint because the desktop may already have committed enrollment.
+            if ((rejected is EnrollmentRejected || rejected is EnrollmentNotSent) &&
+                BuildConfig.ALLOW_STANDALONE_PROFILE &&
+                (existing == null || existing.endpoint.pin.isEmpty())) {
+                ledger.restoreRejectedInitialEnrollment(endpoint)
+            }
+            throw rejected
+        } catch (offline: IOException) {
+            if (offline is DesktopLinkIssue) throw offline
+            throw DesktopUnavailable("Pairing could not be confirmed. Retry with this same desktop; your draft and enrollment checkpoint remain saved.")
+        }
         requireDesktopEdition(reply)
         ledger.finishEnrollment(reply, desktopPublicKey ?: "")
     }
@@ -284,7 +302,15 @@ internal class PilotLink(private val context: Context, private val ledger: Pilot
             connection.setRequestProperty("X-Counter-Signature", ledger.sign(bytes))
             connection.doOutput = true
             connection.setFixedLengthStreamingMode(bytes.size)
-            connection.outputStream.use { it.write(bytes) }
+            val requestBody = try {
+                connection.outputStream
+            } catch (failure: IOException) {
+                // No request body has been handed to the stream, so the peer cannot
+                // validate and commit this signed enrollment payload.
+                if (path == "/pilot/enroll") throw EnrollmentNotSent()
+                throw failure
+            }
+            requestBody.use { it.write(bytes) }
             when (connection.responseCode) {
                 200 -> return connection.inputStream.use { input ->
                     val result = java.io.ByteArrayOutputStream()
@@ -300,6 +326,8 @@ internal class PilotLink(private val context: Context, private val ledger: Pilot
                 404 -> if (path == "/pilot/mobile-original")
                     throw DesktopLinkIssue("Update the original paired Windows pilot to Phase 02B, then try again.")
                 409 -> {
+                    if (path == "/pilot/enroll")
+                        throw EnrollmentRejected()
                     if (path == "/pilot/exchange") throw WitnessRejected()
                     if (path == "/pilot/mobile-original" && !body.has("id"))
                         throw DesktopLinkIssue("This Windows copy has no matching enrollment. Open the original paired Windows witness.")

@@ -11,14 +11,15 @@ import org.json.JSONObject
 internal object BillRules {
     const val ENGINE = "inclusive-group-v1"
     const val TEMPLATE = "v1.2-measured"
+    const val PRODUCTION_TEMPLATE = "v1.2-recipient-v1"
     private val states = setOf("01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12",
         "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "26", "27", "29",
         "30", "31", "32", "33", "34", "35", "36", "37", "38")
     private val gstin = Regex("[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]")
     private val uin = Regex("[0-9]{2}[A-Z]{3}[0-9]{5}[A-Z0-9]{5}")
 
-    fun emptyProfile() = JSONObject().put("name", "").put("gstin", "")
-        .put("state", "").put("series", "TST").put("address", "").put("phone", "")
+    fun emptyProfile(production: Boolean = false) = JSONObject().put("name", "").put("gstin", "")
+        .put("state", "").put("series", if (production) "INV" else "TST").put("address", "").put("phone", "")
         .put("bank", "").put("terms", "")
 
     fun profile() = if (BuildConfig.EDITION_ID == "private") {
@@ -97,7 +98,7 @@ internal object BillRules {
             .put("gstin", identifier).put("mobile", mobile)
     }
 
-    fun validatedProfile(input: JSONObject): JSONObject {
+    fun validatedProfile(input: JSONObject, production: Boolean = false): JSONObject {
         val fields = mapOf("name" to 100, "address" to 240, "phone" to 25, "gstin" to 15,
             "state" to 2, "series" to 5, "bank" to 200, "terms" to 440)
         require(input.keys().asSequence().toSet() == fields.keys) { "Invalid business profile fields." }
@@ -111,7 +112,7 @@ internal object BillRules {
         val registration = result.getString("gstin")
         require(state in states && gstin.matches(registration) && registration.startsWith(state) &&
             result.getString("name").isNotEmpty() && result.getString("address").isNotEmpty() &&
-            result.getString("series") == "TST") { "The synthetic business profile is invalid." }
+            result.getString("series") == (if (production) "INV" else "TST")) { "The business profile is invalid for this billing environment." }
         return result
     }
 

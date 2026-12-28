@@ -6,7 +6,7 @@
   #define EditionSlug "COUNTER-037"
 #endif
 #ifndef EditionVersion
-  #define EditionVersion "1.0.0-rc6"
+  #define EditionVersion "1.0.0-rc7"
 #endif
 #ifndef DefaultInstallDir
   #define DefaultInstallDir "{autopf}\" + EditionName

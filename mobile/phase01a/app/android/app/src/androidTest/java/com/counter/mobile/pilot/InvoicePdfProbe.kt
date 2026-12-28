@@ -15,9 +15,11 @@ import java.io.File
 class InvoicePdfProbe : Instrumentation() {
     private var lifecycle = false
     private var standalone = false
+    private var production = false
     override fun onCreate(arguments: Bundle?) {
         lifecycle = arguments?.getString("case") == "draft-lifecycle"
         standalone = arguments?.getString("case") == "standalone-qualification"
+        production = arguments?.getString("case") == "production-qualification"
         super.onCreate(arguments)
         start()
     }
@@ -25,9 +27,15 @@ class InvoicePdfProbe : Instrumentation() {
     override fun onStart() {
         val report = Bundle()
         try {
+            if (production) {
+                productionQualification()
+                report.putString("stream", "\nPASS: isolated reviewed production activation, numbering floor, HSN/rate denial, idempotent issue, environment isolation, original PDF recipient designation and no test watermark. No live approval configured.\n")
+                finish(Activity.RESULT_OK, report)
+                return
+            }
             if (standalone) {
                 standaloneQualification()
-                report.putString("stream", "\nPASS: standalone profile, local catalogs, archived filtering, multiple saved drafts, first issue, retry, restore, application restart, reboot confirmation, same-boot clock rejection, and FY rollover.\n")
+                report.putString("stream", "\nPASS: standalone profile, local catalogs, archived filtering, multiple saved drafts, first issue, retry, restore, application restart, reboot confirmation, same-boot clock rejection, FY rollover, encrypted recovery inspection, wrong passphrase and corruption rejection.\n")
                 finish(Activity.RESULT_OK, report)
                 return
             }
@@ -59,6 +67,100 @@ class InvoicePdfProbe : Instrumentation() {
         }
     }
 
+    private fun productionQualification() {
+        check(ProductionScope.configured() == null) { "The test must never use an actual business approval." }
+        val namespace = "counter-mobile-production-fixture-" + UUID.randomUUID()
+        val database = "$namespace.db"
+        var clock = Reading(Instant.parse("2027-04-01T12:00:00Z").toEpochMilli(), 8_000, 1)
+        val approval = JSONObject().put("edition", BuildConfig.EDITION_ID).put("operatingModel","standalone")
+            .put("gstin","37AAAAA0000A1Z0").put("state","37").put("revision","synthetic-qualification")
+            .put("firstYear",2027).put("firstOrdinal",45).put("firstNumber","045")
+            .put("goods",JSONObject().put("9506",18))
+        check(runCatching { ProductionScope.reviewed(JSONObject(approval.toString()).put("goods",JSONObject().put("9506",12))) }.isFailure)
+        val scope=ProductionScope.reviewed(approval)
+        val profile=BillRules.emptyProfile(true).put("name","Synthetic approved shop")
+            .put("gstin","37AAAAA0000A1Z0").put("address","Example road").put("state","37")
+        val product=JSONObject().put("description","Synthetic ball").put("hsn","9506")
+            .put("quantity","1").put("unit","Nos").put("price","118").put("list_price","118").put("rate",18)
+        var originalId: String? = null
+        val passphrase="synthetic production recovery only".toCharArray()
+        try {
+            PilotLedger(targetContext,{clock},PilotKeys(namespace),database,scope).use { ledger ->
+                check(ledger.status().getBoolean("production"))
+                ledger.activateStandalone()
+                ledger.saveStandaloneProfile(profile.toString())
+                check(!ledger.status().getBoolean("ready"))
+                val draft=ledger.newBill().put("party",JSONObject().put("name","Synthetic customer"))
+                    .put("items",JSONArray().put(product)).put("transaction","ordinary-domestic-goods")
+                check(runCatching { ledger.issueBill(draft,"phone") }.isFailure)
+                check(runCatching { ledger.activateProduction(true) }.isFailure)
+                ledger.saveNumbering(defaultNumberingConfig(2027).put("initial","45").put("confirmed",true).toString())
+                check(runCatching { ledger.activateProduction(false) }.isFailure)
+                ledger.activateProduction(true)
+                check(ledger.status().getBoolean("ready") && ledger.status().getString("next")=="045")
+                check(runCatching { ledger.beginEnrollment(Endpoint("192.168.1.2",3037,"1".repeat(64))) }.isFailure)
+                val bad=JSONObject(draft.toString()).put("id",UUID.randomUUID().toString())
+                bad.getJSONArray("items").getJSONObject(0).put("rate",5)
+                check(runCatching { ledger.issueBill(bad,"phone") }.isFailure)
+                val unconfirmed=JSONObject(draft.toString()).put("id",UUID.randomUUID().toString())
+                unconfirmed.remove("transaction")
+                check(runCatching { ledger.issueBill(unconfirmed,"phone") }.isFailure)
+                ledger.saveBill(draft.toString())
+                val issued=ledger.issueBill(draft,"phone")
+                originalId=issued.getString("id")
+                check(!issued.getBoolean("synthetic") && issued.getString("number")=="045" &&
+                    issued.getString("templateVersion")==BillRules.PRODUCTION_TEMPLATE)
+                check(ledger.issueBill(draft,"phone").toString()==issued.toString() &&
+                    ledger.status().getString("next")=="046")
+                check(runCatching { InvoicePdf(targetContext).render(issued) }.isFailure)
+                val original=Originals(targetContext,true).local(issued,ledger)
+                check(Originals(targetContext).verified(originalId!!)==null)
+                android.graphics.pdf.PdfRenderer(android.os.ParcelFileDescriptor.open(original,
+                    android.os.ParcelFileDescriptor.MODE_READ_ONLY)).use { renderer ->
+                    check(renderer.pageCount==1)
+                    renderer.openPage(0).use { page ->
+                        check(page.width in 590..600 && page.height in 835..850)
+                        if(android.os.Build.VERSION.SDK_INT>=35) {
+                            val text=page.textContents.joinToString(" ") { it.text }
+                            check(text.contains("ORIGINAL FOR RECIPIENT") && text.contains("TAX INVOICE") &&
+                                !text.contains("TEST DOCUMENT") && !text.contains("NOT FOR BUSINESS USE")) {
+                                "Production document designation or marking differs."
+                            }
+                        }
+                    }
+                }
+                val backup=java.io.ByteArrayOutputStream()
+                val recovery=PortableRecovery(targetContext)
+                val saved=recovery.write(ledger,passphrase,backup)
+                check(saved.getString("environment")=="production" &&
+                    recovery.inspect(passphrase,backup.toByteArray().inputStream()).toString()==saved.toString())
+                val nextYear=Instant.parse("2028-04-01T12:00:00Z").toEpochMilli()
+                clock=Reading(nextYear,clock.uptime+nextYear-clock.utc,clock.boot)
+                check(ledger.status().getString("next")=="001")
+                val newYearDraft=ledger.newBill().put("party",JSONObject().put("name","Synthetic customer"))
+                    .put("items",JSONArray().put(product)).put("transaction","ordinary-domestic-goods")
+                check(ledger.issueBill(newYearDraft,"phone").getString("number")=="001")
+                check(ledger.status().getString("next")=="002")
+            }
+            val changedScope=ProductionScope.reviewed(JSONObject(approval.toString()).put("goods",JSONObject().put("9506",5)))
+            PilotLedger(targetContext,{clock},PilotKeys(namespace),database,changedScope).use { ledger ->
+                check(!ledger.status().getBoolean("ready")) { "Changed policy must require new activation." }
+            }
+            check(runCatching {
+                PilotLedger(targetContext,{clock},PilotKeys(namespace),database).use { it.status() }
+            }.isFailure) { "A candidate must not open a production ledger." }
+        } finally {
+            passphrase.fill('\u0000')
+            originalId?.let { id ->
+                File(targetContext.filesDir,"production-originals/$id.pdf").delete()
+                File(targetContext.filesDir,"production-originals/$id.sha256").delete()
+            }
+            targetContext.deleteDatabase(database)
+            val store=KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            store.aliases().toList().filter { it.startsWith(namespace+"-") }.forEach(store::deleteEntry)
+        }
+    }
+
     private fun standaloneQualification() {
         check(BuildConfig.EDITION_ID == "public")
         val namespace = "counter-phase06-fixture-" + UUID.randomUUID()
@@ -71,12 +173,28 @@ class InvoicePdfProbe : Instrumentation() {
             .put("quantity","1").put("unit","Nos").put("price","118").put("list_price","118").put("rate",18)
         fun bill(ledger: PilotLedger, customer: String) = ledger.newBill()
             .put("party",JSONObject().put("name",customer)).put("items",JSONArray().put(product))
+        var fixtureOriginal: String? = null
         try {
             open().use { ledger ->
+                val firstEndpoint=Endpoint("192.168.1.2",3037,"1".repeat(64))
+                ledger.beginEnrollment(firstEndpoint)
+                check(!ledger.status().getBoolean("ready"))
+                ledger.restoreRejectedInitialEnrollment(firstEndpoint)
+                check(ledger.status().getBoolean("setupRequired"))
                 ledger.activateStandalone()
                 check(!ledger.status().getBoolean("ready"))
                 ledger.saveStandaloneProfile(profile.toString())
                 check(ledger.status().getBoolean("ready") && ledger.status().getString("next")=="001")
+                val retained=bill(ledger,"Pairing draft")
+                ledger.saveBill(retained.toString())
+                val rejectedEndpoint=Endpoint("192.168.1.2",3037,"1".repeat(64))
+                ledger.beginEnrollment(rejectedEndpoint)
+                check(!ledger.status().getBoolean("ready"))
+                check(runCatching { ledger.restoreRejectedInitialEnrollment(Endpoint("192.168.1.3",3037,"2".repeat(64))) }.isFailure)
+                ledger.restoreRejectedInitialEnrollment(rejectedEndpoint)
+                check(ledger.status().getBoolean("ready") && ledger.status().getString("next")=="001")
+                check(ledger.status().getJSONObject("draft").getString("id")==retained.getString("id"))
+                ledger.deleteDraft(retained.getString("id"))
                 ledger.queueCatalog("products",product.toString(),null,null)
                 val row=ledger.page("products","Example",0,null,"active").getJSONArray("rows").getJSONObject(0)
                 ledger.queueCatalog("products",product.toString(),row.getString("id"),row.getString("revision"),true)
@@ -98,6 +216,23 @@ class InvoicePdfProbe : Instrumentation() {
                 val issued=ledger.issueBill(issuing,"phone")
                 check(issued.getString("number")=="001")
                 check(ledger.issueBill(issuing,"phone").toString()==issued.toString())
+                fixtureOriginal=issued.getString("id")
+                val recovery=PortableRecovery(targetContext)
+                val passphrase="synthetic recovery fixture only".toCharArray()
+                val wrong="different test passphrase".toCharArray()
+                val backup=java.io.ByteArrayOutputStream()
+                try {
+                    val written=recovery.write(ledger,passphrase,backup)
+                    val bytes=backup.toByteArray()
+                    val inspected=recovery.inspect(passphrase,bytes.inputStream())
+                    check(written.toString()==inspected.toString() && inspected.getLong("receipts")==1L &&
+                        inspected.getInt("originals")==1 && !inspected.getBoolean("authorityRestored"))
+                    check(runCatching { recovery.inspect(wrong,bytes.inputStream()) }.isFailure)
+                    check(runCatching { recovery.inspect(passphrase,bytes.copyOf(bytes.size-7).inputStream()) }.isFailure)
+                    val damaged=bytes.clone().also { it[it.size/2]=(it[it.size/2].toInt() xor 1).toByte() }
+                    check(runCatching { recovery.inspect(passphrase,damaged.inputStream()) }.isFailure)
+                    check(ledger.status().getBoolean("ready") && ledger.status().getString("next")=="002")
+                } finally { passphrase.fill('\u0000'); wrong.fill('\u0000') }
                 check(ledger.page("drafts","",0,null,null).getJSONArray("rows").length()==1)
                 check(ledger.status().getString("next")=="002")
                 ledger.resumeBill(spare.getString("id"))
@@ -128,6 +263,10 @@ class InvoicePdfProbe : Instrumentation() {
                 check(runCatching { ledger.beginEnrollment(Endpoint("127.0.0.1",3037,"fixture")) }.isFailure)
             }
         } finally {
+            fixtureOriginal?.let { id ->
+                File(targetContext.filesDir,"phase02-originals/$id.pdf").delete()
+                File(targetContext.filesDir,"phase02-originals/$id.sha256").delete()
+            }
             targetContext.deleteDatabase(database)
             val store=KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
             store.aliases().toList().filter { it.startsWith(namespace+"-") }.forEach(store::deleteEntry)
@@ -143,6 +282,7 @@ class InvoicePdfProbe : Instrumentation() {
         val ledger = open()
         val originalId: String
         val blankId: String
+        val spareId: String
         try {
             if (BuildConfig.EDITION_ID == "public") {
                 ledger.saveStandaloneProfile(BillRules.emptyProfile().put("name","Synthetic shop")
@@ -152,6 +292,7 @@ class InvoicePdfProbe : Instrumentation() {
             ledger.finishEnrollment(JSONObject().put("seed",1).put("utc",Instant.ofEpochMilli(clock.utc).toString())
                 .put("authority",JSONObject().put("holder","phone").put("revision",1).put("grantId","draft-test-fixture")))
             val spare = ledger.newBill().put("party",JSONObject().put("name","Synthetic retained draft"))
+            spareId = spare.getString("id")
             ledger.saveBill(spare.toString())
             val bill = ledger.newBill().put("party",JSONObject().put("name","Synthetic fixture").put("address","Example address"))
                 .put("items",JSONArray().put(JSONObject().put("description","Example ball").put("hsn","9506")
@@ -184,6 +325,15 @@ class InvoicePdfProbe : Instrumentation() {
             open().use { reopened ->
                 check(reopened.status().getJSONObject("draft").getString("id")==blankId)
                 check(reopened.status().getString("next")=="002")
+                check(reopened.status().getInt("savedDraftCount")==1)
+                reopened.deleteDraft(spareId)
+                check(reopened.status().getInt("savedDraftCount")==0)
+                check(reopened.status().getString("next")=="002")
+                check(runCatching { reopened.deleteDraft(originalId) }.isFailure)
+            }
+            open().use { afterDelete ->
+                check(afterDelete.status().getInt("savedDraftCount")==0)
+                check(afterDelete.page("invoices","",0,null,null).getJSONArray("rows").length()==1)
             }
         } finally {
             targetContext.deleteDatabase(database)

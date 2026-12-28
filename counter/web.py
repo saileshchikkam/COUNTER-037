@@ -871,6 +871,10 @@ class Handler(BaseHTTPRequestHandler):
             self.reply_json(500, {'error': 'Could not complete the operation. Check local storage and retry.'})
 
 
+class DesktopChannelClosed(Exception):
+    """The graphical host closed its private worker channel normally."""
+
+
 class LocalServer(HTTPServer):
     desktop_token = None
     desktop_channel = None
@@ -879,7 +883,7 @@ class LocalServer(HTTPServer):
         if self.desktop_channel is not None and not self.desktop_channel.waitForReadyRead(1):
             from PySide6.QtNetwork import QLocalSocket
             if self.desktop_channel.state() != QLocalSocket.LocalSocketState.ConnectedState:
-                raise KeyboardInterrupt
+                raise DesktopChannelClosed
         self.maintain()
 
     def maintain(self):
@@ -925,7 +929,11 @@ def serve(port, root, *, desktop=None, mode=DEVELOPMENT, mobile_pilot=False, mob
                 channel.waitForBytesWritten(3000)
             else:
                 print(url, flush=True)
-            server.serve_forever()
+            try:
+                server.serve_forever()
+            except DesktopChannelClosed:
+                # The enclosing contexts close the listener, store and Desktop Link.
+                pass
     finally:
         lock.unlock()
 

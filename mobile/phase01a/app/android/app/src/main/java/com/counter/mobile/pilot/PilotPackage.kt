@@ -82,9 +82,68 @@ class PilotModule(private val context: ReactApplicationContext) : ReactContextBa
     private var scan: Promise? = null
     private var scanCompleted = false
     private var scannedCode: String? = null
+    private var folderPicker: Promise? = null
+    private val folderRequestCode = 4912
+    private val recoveryRequestCode = 4913
+    private data class RecoveryRequest(val create: Boolean, val password: CharArray, val promise: Promise)
+    private var recoveryPicker: RecoveryRequest? = null
 
     private val camera = object : BaseActivityEventListener() {
         override fun onActivityResult(activity: Activity, requestCode: Int, resultCode: Int, data: Intent?) {
+            if (requestCode == recoveryRequestCode) {
+                val request = recoveryPicker ?: return
+                recoveryPicker = null
+                val uri = data?.data
+                if (resultCode != Activity.RESULT_OK || uri == null) {
+                    request.password.fill('\u0000')
+                    busy.set(false)
+                    request.promise.resolve(null)
+                    return
+                }
+                worker.execute {
+                    try {
+                        val archive = PortableRecovery(context)
+                        val resolver = context.contentResolver
+                        var written: org.json.JSONObject? = null
+                        if (request.create) {
+                            checkNotNull(resolver.openOutputStream(uri, "w")).use { output ->
+                                written = archive.write(ledger, request.password, output)
+                            }
+                        }
+                        val checked = checkNotNull(resolver.openInputStream(uri)).use { input ->
+                            archive.inspect(request.password, input)
+                        }
+                        written?.let {
+                            check(it.getString("ledgerHash") == checked.getString("ledgerHash") &&
+                                it.getLong("receipts") == checked.getLong("receipts") &&
+                                it.getInt("originals") == checked.getInt("originals"))
+                        }
+                        request.promise.resolve(checked.toString())
+                    } catch (_: Exception) {
+                        request.promise.reject("COUNTER_RECOVERY", "Recovery verification failed. Check the passphrase, available storage and file integrity. A failed copy is not a verified backup.")
+                    } finally {
+                        request.password.fill('\u0000')
+                        busy.set(false)
+                    }
+                }
+                return
+            }
+            if (requestCode == folderRequestCode) {
+                val pending = folderPicker
+                folderPicker = null
+                if (resultCode != Activity.RESULT_OK || data?.data == null) {
+                    pending?.resolve(null)
+                    return
+                }
+                worker.execute {
+                    try {
+                        pending?.resolve(DocumentDestination(context, ledger.productionMode).set(data.data!!, data.flags).toString())
+                    } catch (failure: Exception) {
+                        pending?.reject("COUNTER_DOCUMENT_FOLDER", "Could not use this folder. Choose an accessible folder.")
+                    }
+                }
+                return
+            }
             val outcome = IntentIntegrator.parseActivityResult(requestCode, resultCode, data) ?: return
             scanCompleted = true
             scannedCode = outcome.contents
@@ -101,7 +160,15 @@ class PilotModule(private val context: ReactApplicationContext) : ReactContextBa
                 deliverScan()
             }
             override fun onHostPause() = stopWatchingNetwork()
-            override fun onHostDestroy() = stopWatchingNetwork()
+            override fun onHostDestroy() {
+                stopWatchingNetwork()
+                recoveryPicker?.let {
+                    it.password.fill('\u0000')
+                    it.promise.reject("COUNTER_RECOVERY", "The file picker closed. Try again.")
+                    recoveryPicker = null
+                    busy.set(false)
+                }
+            }
         })
         if (context.lifecycleState == LifecycleState.RESUMED) watchNetwork()
     }
@@ -128,6 +195,67 @@ class PilotModule(private val context: ReactApplicationContext) : ReactContextBa
         "allowStandaloneProfile" to BuildConfig.ALLOW_STANDALONE_PROFILE,
         "previewMode" to (BuildConfig.DEBUG && context.packageName.endsWith(".preview")),
     )
+
+    @ReactMethod
+    fun documentFolder(promise: Promise) {
+        worker.execute { promise.resolve(DocumentDestination(context, ledger.productionMode).describe().toString()) }
+    }
+
+    @ReactMethod
+    fun chooseDocumentFolder(promise: Promise) {
+        val activity = context.currentActivity
+        if (activity == null || folderPicker != null) {
+            promise.reject("COUNTER_DOCUMENT_FOLDER", "The folder picker is unavailable.")
+            return
+        }
+        activity.runOnUiThread {
+            try {
+                folderPicker = promise
+                activity.startActivityForResult(DocumentDestination(context, ledger.productionMode).picker(), folderRequestCode)
+            } catch (_: Exception) {
+                folderPicker = null
+                promise.reject("COUNTER_DOCUMENT_FOLDER", "The Android folder picker could not open.")
+            }
+        }
+    }
+
+    @ReactMethod
+    fun resetDocumentFolder(promise: Promise) {
+        worker.execute {
+            try {
+                promise.resolve(DocumentDestination(context, ledger.productionMode).reset().toString())
+            } catch (_: Exception) {
+                promise.reject("COUNTER_DOCUMENT_FOLDER", "Could not reset the export folder.")
+            }
+        }
+    }
+
+    @ReactMethod
+    fun recoveryFile(create: Boolean, password: String, promise: Promise) {
+        val activity = context.currentActivity
+        if (activity == null || password.length !in 12..128 || !busy.compareAndSet(false, true)) {
+            promise.reject("COUNTER_RECOVERY", "Use a passphrase of at least 12 characters and wait for the current operation.")
+            return
+        }
+        activity.runOnUiThread {
+            val request = RecoveryRequest(create, password.toCharArray(), promise)
+            try {
+                recoveryPicker = request
+                val intent = Intent(if (create) Intent.ACTION_CREATE_DOCUMENT else Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = if (create) "application/octet-stream" else "*/*"
+                    if (create) putExtra(Intent.EXTRA_TITLE, "COUNTER-037-recovery-" + java.time.LocalDate.now() +
+                        "-" + java.util.UUID.randomUUID().toString().take(8) + ".counterbackup")
+                }
+                activity.startActivityForResult(intent, recoveryRequestCode)
+            } catch (_: Exception) {
+                recoveryPicker = null
+                request.password.fill('\u0000')
+                busy.set(false)
+                promise.reject("COUNTER_RECOVERY", "The Android file picker could not open.")
+            }
+        }
+    }
 
     @ReactMethod
     fun scanQr(promise: Promise) {
@@ -221,6 +349,16 @@ class PilotModule(private val context: ReactApplicationContext) : ReactContextBa
     fun newBill(promise: Promise) = run(promise) { ledger.freshBill() }
 
     @ReactMethod
+    fun deleteDraft(id: String, promise: Promise) = run(promise) { ledger.deleteDraft(id) }
+
+    private fun emitIssueProgress(stage: String) {
+        if (context.hasActiveReactInstance()) {
+            context.getJSModule(com.facebook.react.modules.core.DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                .emit("CounterIssueProgress", stage)
+        }
+    }
+
+    @ReactMethod
     fun saveBill(data: String, promise: Promise) {
         worker.execute {
             try { ledger.saveBill(data); promise.resolve(null) }
@@ -240,10 +378,60 @@ class PilotModule(private val context: ReactApplicationContext) : ReactContextBa
 
     @ReactMethod
     fun issueBill(data: String, promise: Promise) = run(promise) {
+        val raw = org.json.JSONObject(data)
         ledger.saveBill(data)
-        val committed = ledger.issueBill(org.json.JSONObject(data), "phone")
+        ledger.previewBill(raw)
+        val invoiceId = raw.getString("id")
+        val existingStatus = ledger.status()
+        val alreadyIssued = ledger.hasInvoice(invoiceId)
+        if (!alreadyIssued && !existingStatus.optBoolean("ready") &&
+            existingStatus.optBoolean("paired") &&
+            existingStatus.optString("authorityHolder") == "desktop" &&
+            existingStatus.optInt("conflictCount", 0) == 0 &&
+            !existingStatus.optBoolean("recoveryRestriction", false) &&
+            !existingStatus.optBoolean("confirmDateRequired", false) &&
+            existingStatus.optBoolean("profileConfigured", false) &&
+            existingStatus.optBoolean("billing", false)
+        ) {
+            if (!networkAvailable()) {
+                throw DesktopLinkIssue("Windows currently holds the shared invoice series. Connect to Windows to transfer billing to this phone. Your draft is saved.")
+            }
+            emitIssueProgress("Requesting billing authority…")
+            ledger.requestHandover("phone")
+            try {
+                synchronize("", reportFailure = true)
+            } catch (failure: DesktopUnavailable) {
+                // The signed grant can be committed before a later transport failure. Re-read
+                // the protected ledger; only a locally valid grant permits offline issuance.
+                if (!ledger.status().optBoolean("ready")) {
+                    runCatching { ledger.requestHandover("") }
+                    throw DesktopLinkIssue("Windows currently holds the shared invoice series. Reconnect to transfer billing to this phone. Your draft is saved.")
+                }
+            } catch (failure: Exception) {
+                runCatching { ledger.requestHandover("") }
+                throw failure
+            }
+            val refreshed = ledger.status()
+            if (!refreshed.optBoolean("ready")) {
+                runCatching { if (refreshed.optString("authorityHolder") == "desktop") ledger.requestHandover("") }
+                error(refreshed.optString("reason").ifBlank {
+                    "Windows holds active billing authority. Reconnect Desktop Link and retry."
+                })
+            }
+        }
+        emitIssueProgress("Finalizing invoice…")
+        val committed = ledger.issueBill(raw, "phone")
+        emitIssueProgress("Creating original PDF…")
         // A document error must leave the committed invoice visible and retryable.
-        runCatching { Originals(context).local(committed, ledger) }
+        runCatching { Originals(context, ledger.productionMode).local(committed, ledger) }
+        // Return the local committed record first. Foreground polling or syncAfterCommit
+        // uploads pending receipts and documents independently of invoice finalization.
+        nextRetry.set(0)
+    }
+
+    @ReactMethod
+    fun activateProduction(confirmed: Boolean, promise: Promise) = run(promise) {
+        ledger.activateProduction(confirmed)
     }
 
     @ReactMethod
@@ -317,7 +505,7 @@ class PilotModule(private val context: ReactApplicationContext) : ReactContextBa
     fun pdfThumbnail(id: String, promise: Promise) {
         worker.execute {
             try {
-                val originals = Originals(context)
+                val originals = Originals(context, ledger.productionMode)
                 val receipt = ledger.documentReceipt(id)
                 val file = originals.verified(id) ?: if (connected && receipt.optString("originalSource") != "android-v1") {
                     link.fetchOriginal(id).let { (data, digest) -> originals.save(id,data,digest) }
@@ -415,20 +603,20 @@ class PilotModule(private val context: ReactApplicationContext) : ReactContextBa
 
     @ReactMethod
     fun notifyLastDownload(promise: Promise) {
-        try { lastDownload?.let{Originals(context).notifyDownload(it)};promise.resolve(null) }
+        try { lastDownload?.let{Originals(context, ledger.productionMode).notifyDownload(it)};promise.resolve(null) }
         catch (_:Exception) {promise.resolve(null)}
     }
 
     @ReactMethod
     fun downloadedPdf(share:Boolean,promise:Promise) = run(promise) {
         val activity=context.currentActivity ?: error("Open " + BuildConfig.BRAND_NAME + " to continue.")
-        Originals(context).openDownload(activity,checkNotNull(lastDownload){"Download the original PDF first."},share)
+        Originals(context, ledger.productionMode).openDownload(activity,checkNotNull(lastDownload){"Download the original PDF first."},share)
     }
 
     @ReactMethod
     fun pdf(id: String, action: String, promise: Promise) = run(promise, {lastDownload?.takeIf { action=="download" && it.id==id }?.json()}) {
         val activity = context.currentActivity ?: error("Open " + BuildConfig.BRAND_NAME + " to continue.")
-        val originals = Originals(context)
+        val originals = Originals(context, ledger.productionMode)
         val receipt = ledger.documentReceipt(id)
         val file = if (receipt.optString("originalSource") == "android-v1") originals.local(receipt, ledger)
         else originals.verified(id) ?: link.fetchOriginal(id).let { (data, digest) -> originals.save(id, data, digest) }
@@ -437,7 +625,15 @@ class PilotModule(private val context: ReactApplicationContext) : ReactContextBa
             context.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
             android.content.res.Configuration.UI_MODE_NIGHT_YES)
         if(action=="download")lastDownload=null
-        val downloaded=originals.action(activity, id, file, action, receipt, ledger.readableCustomerNames(), dark)
+        val downloaded=try {
+            originals.action(activity, id, file, action, receipt, ledger.readableCustomerNames(), dark)
+        } catch (failure: IOException) {
+            if (action != "download") throw failure
+            error("PDF export failed. Check available storage and the selected folder; the original remains saved.")
+        } catch (failure: SecurityException) {
+            if (action != "download") throw failure
+            error("PDF export folder permission has expired. Choose a folder again in Documents and Storage.")
+        }
         if(downloaded!=null) {
             lastDownload=downloaded
             runCatching { originals.notifyDownload(downloaded) }
@@ -449,6 +645,11 @@ class PilotModule(private val context: ReactApplicationContext) : ReactContextBa
         connectionError = null
         syncError = null
         recoveryRejected = false
+        // Standalone users have no desktop session to synchronize.
+        if (ledger.enrollment()?.ready != true) {
+            if (reportFailure && address.isNotBlank()) throw DesktopLinkIssue("Pair with a desktop before entering its address.")
+            return
+        }
         if (BuildConfig.DEBUG && context.packageName.endsWith(".preview")) {
             if (reportFailure) throw DesktopLinkIssue("Preview is offline. Synthetic records remain available.")
             return
@@ -467,7 +668,10 @@ class PilotModule(private val context: ReactApplicationContext) : ReactContextBa
         } catch (unavailable: IOException) {
             connected = link.authenticatedExchanges > before
             if (connected) syncError = "The authenticated exchange was interrupted. Pending records remain saved."
-            if (reportFailure) throw DesktopLinkIssue("Could not complete synchronization. Check Desktop Link and try again.")
+            if (reportFailure) throw DesktopUnavailable(
+                if (connected) "Synchronization was interrupted. Pending changes remain saved."
+                else "The paired desktop is offline or unreachable. Pending changes remain saved."
+            )
         } catch (blocked: IllegalStateException) {
             connected = link.authenticatedExchanges > before
             syncError = "The exchange requires review. Financial safeguards remain active."
@@ -512,6 +716,8 @@ class PilotModule(private val context: ReactApplicationContext) : ReactContextBa
             } catch (failure: WitnessRejected) {
                 promise.reject("COUNTER_PILOT", failure.message)
             } catch (issue: DesktopLinkIssue) {
+                promise.reject("COUNTER_CONNECTION", issue.message)
+            } catch (issue: DesktopUnavailable) {
                 promise.reject("COUNTER_CONNECTION", issue.message)
             } catch (failure: SecurityException) {
                 promise.reject("COUNTER_CONNECTION", "Check Local network and Camera permissions for " + BuildConfig.BRAND_NAME + " in Android Settings.")

@@ -6,9 +6,13 @@ import {useSafeAreaInsets} from 'react-native-safe-area-context';
 
 const artwork: Record<string, ImageSourcePropType> = {
   home: require('./icons/home.png'),
+  home_filled: require('./icons/home_filled.png'),
   billing: require('./icons/billing.png'),
+  billing_filled: require('./icons/billing_filled.png'),
   invoices: require('./icons/invoices.png'),
+  invoices_filled: require('./icons/invoices_filled.png'),
   settings: require('./icons/settings.png'),
+  settings_filled: require('./icons/settings_filled.png'),
   search: require('./icons/search.png'),
   close: require('./icons/close.png'),
   plus: require('./icons/plus.png'),
@@ -27,6 +31,8 @@ const artwork: Record<string, ImageSourcePropType> = {
   check: require('./icons/check.png'),
   calendar: require('./icons/calendar.png'),
   lock: require('./icons/lock.png'),
+  edit: require('./icons/edit.png'),
+  trash: require('./icons/trash.png'),
 };
 export function Icon({name, color, size=24}: {name: string; color: string; size?: number}) {
   return <Image accessible={false} source={artwork[name] ?? artwork.info} resizeMode="contain"
@@ -101,4 +107,23 @@ export function Selection({label,value,options,onChange,theme,inline=false}: {
       </View>
     </Modal>
   </View>;
+}
+
+export function NavTab({name, label, selected, onPress, theme, reduce}: {
+  name: string; label: string; selected: boolean; onPress: () => void; theme: Theme; reduce?: boolean;
+}) {
+  const anim = useRef(new Animated.Value(selected ? 1 : 0)).current;
+  useEffect(() => {
+    Animated.timing(anim, {toValue: selected ? 1 : 0, duration: reduce ? 0 : 150, useNativeDriver: true}).start();
+  }, [selected, anim, reduce]);
+  const s = mobileStyles(theme);
+  const scale = anim.interpolate({inputRange: [0, 1], outputRange: [0.96, 1]});
+  const opacity = anim.interpolate({inputRange: [0, 1], outputRange: [0.88, 1]});
+  return <Pressable accessibilityRole="tab" accessibilityState={{selected}} onPress={onPress}
+    style={({pressed}) => [s.navButton, pressed && {opacity: .72}]}>
+    <Animated.View style={{alignItems: 'center', justifyContent: 'center', gap: 2, transform: [{scale}], opacity}}>
+      <Icon name={selected ? `${name}_filled` : name} color={selected ? theme.primary : theme.muted} size={22}/>
+      <Text style={[s.navLabel, selected && s.navSelected]} numberOfLines={1}>{label}</Text>
+    </Animated.View>
+  </Pressable>;
 }

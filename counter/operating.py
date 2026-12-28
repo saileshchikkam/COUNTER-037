@@ -2,6 +2,7 @@
 
 from datetime import date
 import json
+import re
 
 from .domain import require
 
@@ -31,8 +32,21 @@ def read_environment(db, *, legacy=None):
 
 
 def approved_scope(profile):
-    scope = (PRODUCTION_POLICY or {}).get(profile.get('gstin'))
-    return scope if scope and scope['state'] == profile.get('state') else None
+    # A production policy is supplied only through a reviewed build/configuration.
+    # Any incomplete or malformed entry must stay locked, including unsupported rates.
+    if not isinstance(PRODUCTION_POLICY, dict):
+        return None
+    scope = PRODUCTION_POLICY.get(profile.get('gstin'))
+    if not isinstance(scope, dict) or scope.get('state') != profile.get('state'):
+        return None
+    revision = scope.get('revision')
+    goods = scope.get('goods')
+    if not isinstance(revision, str) or not revision.strip() or not isinstance(goods, dict) or not goods:
+        return None
+    if not all(isinstance(hsn, str) and re.fullmatch(r'[0-9]{4,8}', hsn)
+               and type(rate) is int and rate in (5, 18) for hsn, rate in goods.items()):
+        return None
+    return scope
 
 
 def production_status(store):

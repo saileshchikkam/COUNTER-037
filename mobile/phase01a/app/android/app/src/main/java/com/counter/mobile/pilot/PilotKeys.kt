@@ -18,7 +18,7 @@ internal const val ZERO = "00000000000000000000000000000000000000000000000000000
 internal fun hash(data: ByteArray): String =
     com.counter.mobile.link.Probe.hex(MessageDigest.getInstance("SHA-256").digest(data))
 
-internal class PilotKeys(namespace: String = "counter-mobile-pilot") {
+internal class PilotKeys(internal val namespace: String = "counter-mobile-pilot") {
     private val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     private val device = namespace + "-device-1"
     private val prefix = namespace + "-fence-"

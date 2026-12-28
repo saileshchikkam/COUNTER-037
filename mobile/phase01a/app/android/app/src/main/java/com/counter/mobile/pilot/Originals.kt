@@ -43,8 +43,8 @@ import org.json.JSONObject
 internal data class DownloadedPdf(val id: String, val number: String, val name: String, val uri: android.net.Uri) {
     fun json() = org.json.JSONObject().put("id", id).put("number", number).put("name", name)
 }
-internal class Originals(private val context: Context) {
-    private val folder = File(context.filesDir, "phase02-originals").apply { mkdirs() }
+internal class Originals(private val context: Context, private val production: Boolean = false) {
+    private val folder = File(context.filesDir, if (production) "production-originals" else "phase02-originals").apply { mkdirs() }
 
     fun save(id: String, data: ByteArray, digest: String): File {
         validateId(id)
@@ -78,7 +78,11 @@ internal class Originals(private val context: Context) {
 
     fun local(receipt: org.json.JSONObject, ledger: PilotLedger): File {
         val id = receipt.getString("id")
-        require(receipt.optString("originalSource") == "android-v1")
+        require(receipt.optString("originalSource") == "android-v1" && production == ledger.productionMode &&
+            receipt.getBoolean("synthetic") == !production)
+        if (production) check(ledger.documentReceipt(id).toString() == receipt.toString()) {
+            "A production original requires the committed production receipt."
+        }
         validateId(id)
         val bound = ledger.boundOriginal(id)
         val existing = verified(id)
@@ -87,7 +91,7 @@ internal class Originals(private val context: Context) {
         } else {
             val target = File(folder, "$id.pdf")
             check(target.isFile || bound == null) { "The published original is missing. Recover its verified copy." }
-            val bytes = if (target.isFile) target.readBytes() else InvoicePdf(context).render(receipt)
+            val bytes = if (target.isFile) target.readBytes() else InvoicePdf(context).render(receipt, production)
             val digest = hash(bytes)
             check(bound == null || bound == digest) { "The original checksum differs. Preserve it for recovery." }
             save(id, bytes, digest)
@@ -142,11 +146,17 @@ internal class Originals(private val context: Context) {
         val name = pdfFilename(receipt, includeName)
         when (action) {
             "download" -> {
+                DocumentDestination(context, production).copy(id, invoiceNumber, name, file)?.let { return it }
+                val issued = java.time.LocalDate.parse(receipt.getString("date"))
+                val fiscalStart = issued.year - if (issued.monthValue < 4) 1 else 0
+                val month = issued.format(java.time.format.DateTimeFormatter.ofPattern("uuuu-MM MMMM", java.util.Locale.ENGLISH))
+                val relative = Environment.DIRECTORY_DOWNLOADS + "/" + BuildConfig.DOWNLOAD_SUBDIR +
+                    (if (production) "/Production" else "") + "/FY " + fiscalStart + "-" + (fiscalStart + 1) + "/" + month + "/" + issued + "/Invoices"
                 val resolver = context.contentResolver
                 val fields = ContentValues().apply {
                     put(MediaStore.Downloads.DISPLAY_NAME, name)
                     put(MediaStore.Downloads.MIME_TYPE, "application/pdf")
-                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/" + BuildConfig.DOWNLOAD_SUBDIR)
+                    put(MediaStore.Downloads.RELATIVE_PATH, relative)
                     put(MediaStore.Downloads.IS_PENDING, 1)
                 }
                 val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, fields)
@@ -185,10 +195,10 @@ internal class Originals(private val context: Context) {
                 }
             }
             "open" -> activity.runOnUiThread {
-                activity.startActivity(Intent(activity, OriginalPreviewActivity::class.java).putExtra("invoice", id).putExtra("number", invoiceNumber).putExtra("dark", dark))
+                activity.startActivity(Intent(activity, OriginalPreviewActivity::class.java).putExtra("invoice", id).putExtra("number", invoiceNumber).putExtra("dark", dark).putExtra("production", production))
             }
             "share" -> {
-                val shareDir = File(context.cacheDir, "shared-originals").apply { mkdirs() }
+                val shareDir = File(context.cacheDir, if (production) "shared-production-originals" else "shared-originals").apply { mkdirs() }
                 shareDir.listFiles()?.forEach { old -> if (old.name != name) old.delete() }
                 val staged = File(shareDir, name)
                 val temp = File.createTempFile("share-", ".tmp", shareDir)
@@ -450,7 +460,7 @@ class OriginalPreviewActivity : Activity() {
         setContentView(root)
         ViewCompat.requestApplyInsets(root)
         try {
-            val original=Originals(this).verified(intent.getStringExtra("invoice").orEmpty()) ?: error("Original pending.")
+            val original=Originals(this, intent.getBooleanExtra("production", false)).verified(intent.getStringExtra("invoice").orEmpty()) ?: error("Original pending.")
             val document=PdfRenderer(ParcelFileDescriptor.open(original,ParcelFileDescriptor.MODE_READ_ONLY))
             renderer=document
             pageIndex=(savedInstanceState?.getInt("page")?:0).coerceIn(0,document.pageCount-1)

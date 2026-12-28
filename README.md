@@ -1,18 +1,24 @@
-# COUNTER-037
+# COUNTER-037 — Every bill. Every detail.
 
 ![COUNTER-037 Receipt logo](docs/images/counter-mark.png)
 
 **GST Billing Studio for Windows and Android**
 
-Every bill. Every detail.
+Complex engineering. Simple billing.
 
-COUNTER-037 is a local-first workspace for creating invoices, finding past bills, and exporting sales records. The Soft Precision interface keeps the editor, A4 preview, and billing actions on one screen. The existing public release is **1.0.0-rc4** for Windows x64. The shared Windows and Android **0.6.0-dev** source is a development candidate. Use synthetic records.
+COUNTER-037 is a local-first billing workspace for creating invoices, reusing customer and product information, preserving original PDF documents and reviewing sales. The Soft Precision interface brings billing, the invoice book and settings together across the two platforms.
 
-## Key features
+## Release status
 
-- Create and reopen drafts, reuse customers and products, and look up issued bills in Invoice Book.
-- Preview, export, and print the original invoice. The candidate supports GST-inclusive 5% and 18% calculation and selects the applicable domestic tax split.
-- Export Excel sales reports and use Data Vault to verify backups and recover records. PDF and Excel files are grouped by year and month, with date folders for individual invoices and daily reports.
+The published public Windows release is [1.0.0-rc4](https://github.com/saileshchikkam/COUNTER-037/releases/tag/v1.0.0-rc4), a prerelease. The maintained source is based on 1.0.0-rc7 with subsequent Phase 07 reliability and storage work. Stable V1.0.0 and genuine production invoice issuance remain pending qualification. Use synthetic records during evaluation. See [release status and limitations](docs/RELEASE-STATUS.md).
+
+## Features and supported platforms
+
+- Windows 10 22H2 or Windows 11 x64, with the supported Microsoft Visual C++ v14 x64 runtime. Android 14 and later, ARM64 or x86_64 for the candidate builds.
+- Saved drafts, product and customer libraries, invoice history and GST-inclusive calculations for the supported 5% and 18% ordinary domestic goods workflows.
+- A4 invoice originals, export, PDF viewing and native print/share actions where the platform supports them.
+- Excel sales reports, verified document archives and recovery copies.
+- Standalone local billing or optional authenticated Desktop Link on compatible editions.
 
 ## Screenshots
 
@@ -22,27 +28,30 @@ Both views use synthetic records.
 
 ![Billing Studio in dark mode](docs/images/billing-studio-dark.png)
 
-## Shared application family
+## Install and start billing
 
-Windows supports local billing after business setup without an Android companion. Android supports standalone setup or authenticated Desktop Link, with explicit single-writer authority handover where supported. The two platforms share financial specifications, GST parity fixtures, Soft Precision design and signed synchronization. Editions use isolated configuration, data, cryptographic identities, package identifiers and update channels. A previously used standalone phone cannot automatically combine independent financial history with a desktop ledger. Production issuance remains approval-gated.
+1. Download the applicable public artifact and checksum from [GitHub Releases](https://github.com/saileshchikkam/COUNTER-037/releases). The published RC4 installer is an unsigned candidate. Keep Windows protections enabled. No public Android stable artifact has been published.
+2. Compare the file SHA-256 with the published manifest. On Windows, run Setup and choose Fresh installation, Reconnect existing business data, or Restore from a verified backup. Keep application and data folders separate.
+3. Open COUNTER-037, configure a business profile for the supported environment, and create a draft in Billing Studio. Review tax treatment, customer details, quantities and the preview before finalizing.
+4. For standalone Android evaluation, choose standalone setup and configure the profile. For linked use, open Settings → Desktop Link on Windows and display its pairing QR. On Android, open Desktop Link and scan the correct edition's QR.
+5. Keep prior installations and backups until migration and signing compatibility are confirmed. Never reinstall to resolve a numbering or trust conflict.
 
-See [edition architecture and build guide](docs/edition-architecture.md).
+See [Windows installation and recovery](docs/windows-rc4-correction.md) and [edition architecture](docs/edition-architecture.md).
 
-## Install on Windows
+## Offline operation
 
-1. Open [GitHub Releases](https://github.com/saileshchikkam/COUNTER-037/releases) and select Windows RC4 when available.
-2. Compare the installer SHA-256 with the published checksum. The candidate is unsigned. Keep Windows trust protections enabled.
-3. Run Setup on Windows 10 22H2 or Windows 11 x64. Select **Fresh installation**, **Reconnect existing business data**, or **Restore from backup**. Choose an application folder and a separate data folder.
-4. Open **COUNTER-037** from the Start menu. See the [installation and recovery guide](docs/windows-rc4-correction.md).
+The linked product uses one shared consecutive invoice series. Only the device with verified active issuance authority can finalize while the peer is unavailable. Transfer authority over an authenticated connection before working independently on the other device. The non-holder can save drafts while offline. A standalone phone with issued history or independently created catalog records requires explicit reconciliation before linking.
 
-## Local files and security
+## Documents and recovery
 
-The bundled backend listens on loopback and requires a per-launch session token. Development and the installed candidate use separate local stores. Uninstall retains the data folder and its backups. Use Data Vault to keep a verified copy on a separate device.
+Original PDFs stay in the verified application archive. Windows organizes readable copies and Excel reports by date and reporting period. Candidate Phase 07 source adds native Save As and an export-folder preference on Windows, and Android's system folder picker and structured default Downloads hierarchy. Exported copies are separate from immutable originals.
 
-A Windows user with access to the data folder can read its contents. Use Windows account permissions and drive encryption to protect it. Production issuance requires separate approval. See the [release limitations](docs/audits/V1.0-RELEASE-BLOCKERS.md) and [third-party notices](docs/windows-third-party-notices.md).
+Use Windows Data Vault for linked recovery. Portable recovery inspection never reactivates a stale numbering ledger. Keep a verified copy on independent storage and preserve any later receipts before recovery. See [backup and recovery guide](docs/BACKUP-RECOVERY.md) for the shared safety model, [privacy](PRIVACY.md), and [security reporting](SECURITY.md).
 
-## Technology
+## Development
 
-React, TypeScript, Vite and Material Web provide the interface. Python, SQLite, PySide6 and Qt WebEngine provide the desktop runtime. Qt renders PDFs, XlsxWriter creates reports, PyInstaller bundles the app, and Inno Setup installs it. See the [engineering notes](docs/engineering.md) for development setup.
+React, TypeScript, Vite and Material Web provide the Windows UI. Python, SQLite, PySide6 and Qt WebEngine provide the local desktop runtime. Android uses React Native and native Kotlin financial, ledger, PDF and networking components. PyInstaller and Inno Setup bundle Windows.
 
-Windows requires the current [Microsoft Visual C++ v14 Redistributable (x64)](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). It is installed separately from Microsoft. Setup checks for the Windows runtime before installing.
+See [engineering notes](docs/engineering.md), [changelog](CHANGELOG.md) and [GST production qualification checklist](docs/PRODUCTION-CHECKLIST.md). Use the existing application paths and synthetic development stores.
+
+Windows requires the [Microsoft Visual C++ v14 Redistributable (x64)](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). Project licensing is awaiting the owner's final choice. See [license status](LICENSE.md) and [third-party notices](docs/windows-third-party-notices.md).

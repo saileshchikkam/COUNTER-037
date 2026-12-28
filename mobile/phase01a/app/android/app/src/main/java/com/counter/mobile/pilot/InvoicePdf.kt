@@ -34,8 +34,11 @@ internal class InvoicePdf(private val context: Context) {
     private val fill = Paint().apply { color = Color.rgb(239, 240, 241) }
     private val states by lazy { spec.getJSONObject("states") }
 
-    fun render(receipt: JSONObject): ByteArray {
-        require(receipt.getBoolean("synthetic") && receipt.getString("templateVersion") == BillRules.TEMPLATE)
+    fun render(receipt: JSONObject, production: Boolean = false): ByteArray {
+        require(receipt.getBoolean("synthetic") == !production &&
+            receipt.getString("templateVersion") == (if (production) BillRules.PRODUCTION_TEMPLATE else BillRules.TEMPLATE)) {
+            "The document does not belong to this billing environment."
+        }
         val draft = receipt.getJSONObject("draft")
         val data = receipt.getJSONObject("profile")
         val part = draft.getJSONObject("party")
@@ -83,7 +86,7 @@ internal class InvoicePdf(private val context: Context) {
                 try {
                     val canvas = page.canvas
                     canvas.drawColor(Color.WHITE)
-                    draw(canvas, "header", fields)
+                    draw(canvas, "header", fields, production)
                     cells(canvas, columns, spec.point("headerY"), firstRow,
                         spec.getJSONArray("productLabels").strings(), left = setOf(1), wrap = setOf(2), title = true)
                     y = firstRow
@@ -124,7 +127,7 @@ internal class InvoicePdf(private val context: Context) {
                     }
                     draw(canvas, "border", fields)
                     if (pageRows.size > 1) draw(canvas, "page", mapOf("page" to "Page ${index + 1} of ${pageRows.size}"))
-                    draw(canvas, "test", fields)
+                    if (!production) draw(canvas, "test", fields)
                 } finally {
                     pdf.finishPage(page)
                 }
@@ -135,7 +138,7 @@ internal class InvoicePdf(private val context: Context) {
         }
     }
 
-    private fun draw(canvas: Canvas, section: String, values: Map<String, String>) {
+    private fun draw(canvas: Canvas, section: String, values: Map<String, String>, production: Boolean = false) {
         val commands = spec.getJSONArray(section)
         for (i in 0 until commands.length()) {
             val row = commands.getJSONArray(i)
@@ -152,8 +155,12 @@ internal class InvoicePdf(private val context: Context) {
                     line(canvas, x, y, x, b)
                     line(canvas, a, y, a, b)
                 }
-                "text" -> text(canvas, TOKEN.replace(row.getString(5)) { values.getValue(it.groupValues[1]) },
-                    x, y, a, b, row.point(6), row.getString(7))
+                "text" -> {
+                    val label = row.getString(5)
+                    val content = if (production && section == "header" && label == "Original Copy")
+                        "ORIGINAL FOR RECIPIENT" else TOKEN.replace(label) { values.getValue(it.groupValues[1]) }
+                    text(canvas, content, x, y, a, b, row.point(6), row.getString(7))
+                }
                 else -> error("Unsupported private invoice drawing instruction.")
             }
         }

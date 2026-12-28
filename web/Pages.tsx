@@ -1,6 +1,6 @@
 import { DesktopLinkSettings } from './DesktopLink';
 import { useContext, useEffect, useRef, useState } from 'react';
-import { api, FinancialRevision, downloadFile, errorMessage, isDesktop, isProduction, money, notify, openPrintable } from './billing';
+import { api, FinancialRevision, downloadFile, errorMessage, isDesktop, isProduction, mode, money, notify, openPrintable } from './billing';
 import type { Invoice, Profile, Theme } from './billing';
 import type { Appearance } from './appearance';
 import { Button, Dialog, Field, Icon, Select } from './material';
@@ -418,7 +418,7 @@ export function VaultPage({ restore, navigate }: { restore: (name: string) => Pr
 }
 
 const settingsGroups = [
-  ['Business', [['profile', 'Business Profile', 'building'], ['invoice', 'Invoice Settings', 'hash'], ['vault', 'Data Vault', 'save']]],
+  ['Business', [['profile', 'Business Profile', 'building'], ['invoice', 'Invoice Settings', 'hash'], ['documents', 'Documents and Storage', 'save'], ['vault', 'Data Vault', 'save']]],
   ['Preferences', [['appearance', 'Appearance', 'sun'], ['shortcuts', 'Keyboard Shortcuts', 'keyboard']]],
   ['Support', [['about', 'About', 'info']]],
 ] as const;
@@ -525,6 +525,35 @@ function SoftwareUpdatesPanel({ edition }: { edition?: import('./billing').Editi
   </section>;
 }
 
+function DocumentsStorage() {
+  const [folder, setFolder] = useState<{folder: string; valid: boolean}>();
+  const command = (action: string) => window.location.assign('/desktop-command/export-' + action);
+  useEffect(() => {
+    if (!isDesktop()) return;
+    const listener = (event: Event) => setFolder((event as CustomEvent).detail);
+    window.addEventListener('counter:export-folder', listener);
+    command('folder');
+    return () => window.removeEventListener('counter:export-folder', listener);
+  }, []);
+  return <section className="sp-page">
+    <header className="sp-page-header"><h2>Documents and Storage</h2></header>
+    <div className="sp-card">
+      <h3>Export destination</h3>
+      <p className="quiet-text">Original invoices remain in the verified archive. Downloads are separate copies.</p>
+      {isDesktop() ? <>
+        <p aria-live="polite" style={{overflowWrap:'anywhere'}}>{folder?.folder ?? 'Loading folder…'}</p>
+        {folder?.valid === false && <p role="alert" className="field-error">This folder is unavailable. Choose another folder or restore Downloads.</p>}
+        <div className="sp-action-row">
+          <Button kind="filled" onClick={() => command('pick')}>Choose folder</Button>
+          <Button disabled={!folder?.valid} onClick={() => command('open')}>Open folder</Button>
+          <Button onClick={() => command('reset')}>Restore default</Button>
+        </div>
+        <p className="quiet-text">Each export opens a Save As dialog with the preferred destination.</p>
+      </> : <p className="quiet-text">Use your browser's download location settings.</p>}
+    </div>
+  </section>;
+}
+
 export function SettingsPage({ section, restore, profile, editProfile, activateProduction, productionStatus, preferences, changePreferences, states, theme, changeTheme, appearance, changeAppearance, navigate, mobileLink, edition }: {
   section?: string; mobileLink?: boolean; edition?: import('./billing').EditionInfo; restore: (name: string) => Promise<void>;
   profile: Profile; editProfile: () => void; activateProduction: () => void; productionStatus?: import('./billing').ProductionStatus; preferences: Preferences; changePreferences: (values: Preferences) => void;
@@ -542,7 +571,7 @@ export function SettingsPage({ section, restore, profile, editProfile, activateP
   const operation = useAction();
   const groups = mobileLink ? [
     ['Business', [['profile', 'Business Profile', 'building'], ['link', 'Desktop Link', 'link'],
-      ['invoice', 'Invoice Settings', 'hash'], ['vault', 'Data Vault', 'save']]],
+      ['invoice', 'Invoice Settings', 'hash'], ['documents', 'Documents and Storage', 'save'], ['vault', 'Data Vault', 'save']]],
     settingsGroups[1],
     ['Support', [['updates', 'Software Updates', 'download'], ['about', 'About', 'info']]],
   ] as const : settingsGroups;
@@ -606,6 +635,7 @@ export function SettingsPage({ section, restore, profile, editProfile, activateP
       </div>
     </section>}
     {selected === 'link' && mobileLink && <DesktopLinkSettings edition={edition} />}
+    {selected === 'documents' && <DocumentsStorage />}
     {selected === 'invoice' && <section className="sp-page">
       <header className="sp-page-header"><h2>Invoice Settings</h2></header>
       {mobileLink ? <LinkedInvoiceNumbering /> : <div className="sp-card"><InvoiceNumbering /></div>}
@@ -655,11 +685,11 @@ export function SettingsPage({ section, restore, profile, editProfile, activateP
         <p className="sp-about-tagline">Every bill. Every detail.</p>
         <p className="quiet-text">Complex engineering. Simple billing.</p>
         <dl className="sp-kv-grid">
-          <div><dt>Version</dt><dd className="sp-mono">{edition?.version ?? '0.6.2-dev'}</dd></div>
+          <div><dt>Version</dt><dd className="sp-mono">{edition?.version ?? '1.0.0-rc7'}</dd></div>
           <div><dt>Design system</dt><dd>Soft Precision</dd></div>
           <div><dt>Invoice template</dt><dd>GST Invoice v1.2 (A4)</dd></div>
           <div><dt>Architecture</dt><dd>Local-first</dd></div>
-          {!isProduction() && <div><dt>Environment</dt><dd>Development · production issuance disabled</dd></div>}
+          {!isProduction() && <div><dt>Environment</dt><dd>{mode() === 'candidate' ? 'Release candidate · synthetic test mode' : 'Development · production issuance disabled'}</dd></div>}
         </dl>
         <div className="sp-action-row">
           <Button kind="outlined" onClick={() => navigate('/settings#vault')}>View storage and backups</Button>
