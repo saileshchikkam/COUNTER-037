@@ -43,6 +43,13 @@ class UpdateSafety(TestCase):
     def verify(self, raw):
         return verified_release(raw, self.key.public_key(), 'windows', 3, 26100, current='0.4.0-dev')
 
+    def test_candidate_version_order_and_stable_exclusion(self):
+        from counter.private_update import version
+        self.assertLess(version('0.6.3-dev'), version('1.0.0-rc5'))
+        self.assertLess(version('1.0.0-rc5'), version('1.0.0-rc6'))
+        with self.assertRaises(BillingError):
+            version('1.0.0')
+
     def test_signed_scope_and_downgrade(self):
         self.assertEqual(self.verify(self.signed()), self.release)
         for attrs in [{'channel':'production'}, {'product':'counter-037'}, {'version':'0.3.0-dev'},

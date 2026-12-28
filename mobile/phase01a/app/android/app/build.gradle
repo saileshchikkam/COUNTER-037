@@ -4,6 +4,7 @@ apply plugin: "com.facebook.react"
 
 react {
     autolinkLibrariesWithApp()
+    debuggableVariants = ["publicEditionDebug", "privateEditionDebug"]
 }
 
 def privateBrand = providers.gradleProperty("privateBrand").orElse("Private Edition").get()
@@ -22,7 +23,7 @@ android {
         minSdkVersion 34
         targetSdkVersion rootProject.ext.targetSdkVersion
         testInstrumentationRunner 'com.counter.mobile.pilot.InvoicePdfProbe'
-        versionName "0.6.2-dev"
+        versionName "1.0.0-rc5"
     }
 
     flavorDimensions "edition"
@@ -30,8 +31,8 @@ android {
         publicEdition {
             dimension "edition"
             applicationId "com.counter.mobile"
-            versionCode 4
-            versionName "0.6.2-dev"
+            versionCode 6
+            versionName "1.0.0-rc5"
             resValue "string", "app_name", "COUNTER-037"
             buildConfigField "String", "EDITION_ID", '"public"'
             buildConfigField "String", "BRAND_NAME", '"COUNTER-037"'
@@ -55,8 +56,8 @@ android {
         privateEdition {
             dimension "edition"
             applicationId "com.counter.mobile.pilot"
-            versionCode 16
-            versionName "0.6.2-dev"
+            versionCode 18
+            versionName "1.0.0-rc5"
             resValue "string", "app_name", privateBrand
             buildConfigField "String", "EDITION_ID", '"private"'
             buildConfigField "String", "BRAND_NAME", "\"${privateBrand.replace('\\', '\\\\').replace('"', '\\"')}\""
@@ -110,7 +111,7 @@ android {
         }
     }
 
-    testBuildType 'release'
+    testBuildType (providers.gradleProperty('counterDebugTests').isPresent() ? 'debug' : 'release')
 
     signingConfigs {
         pilot {
@@ -134,6 +135,9 @@ android {
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix ".preview"
+        }
         release {
             minifyEnabled false
         }

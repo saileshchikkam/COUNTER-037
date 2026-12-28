@@ -66,9 +66,9 @@ internal class PilotUpdates(private val context: Context) {
     }
 
     private fun version(value: String): List<Int> {
-        val parts = Regex("(0|[1-9][0-9]{0,4})\\.(0|[1-9][0-9]{0,4})\\.(0|[1-9][0-9]{0,4})-dev")
+        val parts = Regex("(0|[1-9][0-9]{0,4})\\.(0|[1-9][0-9]{0,4})\\.(0|[1-9][0-9]{0,4})-(?:dev|rc([1-9][0-9]{0,4}))")
             .matchEntire(value) ?: error("The release version is unsupported.")
-        return parts.groupValues.drop(1).map(String::toInt)
+        return parts.groupValues.drop(1).take(3).map(String::toInt) + (parts.groupValues[4].toIntOrNull() ?: 0)
     }
     private fun compare(left: String, right: String): Int {
         return version(left).zip(version(right)).map { (a,b) -> a.compareTo(b) }.firstOrNull { it != 0 } ?: 0

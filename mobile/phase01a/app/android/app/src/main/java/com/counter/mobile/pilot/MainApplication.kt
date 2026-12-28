@@ -18,6 +18,12 @@ class MainApplication : Application(), ReactApplication {
 
     override fun onCreate() {
         super.onCreate()
+        // Preview variants use the launcher's explicit ADB reverse tunnel. The
+        // physical release packages retain the original network configuration.
+        if (BuildConfig.DEBUG && packageName.endsWith(".preview")) {
+            com.facebook.react.packagerconnection.PackagerConnectionSettings(this)
+                .debugServerHost = "127.0.0.1:8081"
+        }
         loadReactNative(this)
         // Initialize the bundled image before the first Fabric surface mounts.
         Fresco.initialize(this)

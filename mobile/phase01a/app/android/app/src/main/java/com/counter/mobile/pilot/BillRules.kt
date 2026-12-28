@@ -66,6 +66,37 @@ internal object BillRules {
             .put("quantity", quantity).put("price", price).put("list_price", list).put("rate", rate)
     }
 
+    fun catalogProduct(input: JSONObject): JSONObject = item(input)
+
+    fun catalogCustomer(input: JSONObject): JSONObject {
+        val checked = validatedParty(input)
+        require(checked.getString("name").isNotEmpty()) { "Enter the customer name." }
+        return checked
+    }
+
+    private fun validatedParty(party: JSONObject): JSONObject {
+        val name = clean(party, "name", 100)
+        val address = clean(party, "address", 240)
+        val mobile = clean(party, "mobile", 22)
+        val identifier = clean(party, "gstin", 15).uppercase(Locale.ROOT)
+        require(identifier.isEmpty() || (identifier.take(2) in states && (gstin.matches(identifier) || uin.matches(identifier)))) {
+            "Enter a valid customer GSTIN / UIN."
+        }
+        if (mobile.isNotEmpty()) {
+            val digits = mobile.filter { it in '0'..'9' }
+            val key = when {
+                mobile.startsWith("+") && Regex("91[6-9][0-9]{9}").matches(digits) -> digits.drop(2)
+                mobile.startsWith("+") -> "+$digits"
+                Regex("0[6-9][0-9]{9}").matches(digits) -> digits.drop(1)
+                else -> digits
+            }
+            require(Regex("\\+?[0-9 ()-]{7,22}").matches(mobile) &&
+                Regex("(\\+[1-9][0-9]{6,14}|[0-9]{7,15})").matches(key)) { "Enter a valid customer mobile number." }
+        }
+        return JSONObject().put("name", name).put("address", address)
+            .put("gstin", identifier).put("mobile", mobile)
+    }
+
     fun validatedProfile(input: JSONObject): JSONObject {
         val fields = mapOf("name" to 100, "address" to 240, "phone" to 25, "gstin" to 15,
             "state" to 2, "series" to 5, "bank" to 200, "terms" to 440)
@@ -108,25 +139,7 @@ internal object BillRules {
         }
         val taxType = if (interstate) "interstate" else "intrastate"
         require(!input.has("tax_type") || input.getString("tax_type") == taxType) { "Check the place of supply and GST type." }
-        val party = input.getJSONObject("party")
-        val name = clean(party, "name", 100)
-        val address = clean(party, "address", 240)
-        val mobile = clean(party, "mobile", 22)
-        val identifier = clean(party, "gstin", 15).uppercase(Locale.ROOT)
-        require(identifier.isEmpty() || (identifier.take(2) in states && (gstin.matches(identifier) || uin.matches(identifier)))) {
-            "Enter a valid customer GSTIN / UIN."
-        }
-        if (mobile.isNotEmpty()) {
-            val digits = mobile.filter { it in '0'..'9' }
-            val key = when {
-                mobile.startsWith("+") && Regex("91[6-9][0-9]{9}").matches(digits) -> digits.drop(2)
-                mobile.startsWith("+") -> "+$digits"
-                Regex("0[6-9][0-9]{9}").matches(digits) -> digits.drop(1)
-                else -> digits
-            }
-            require(Regex("\\+?[0-9 ()-]{7,22}").matches(mobile) &&
-                Regex("(\\+[1-9][0-9]{6,14}|[0-9]{7,15})").matches(key)) { "Enter a valid customer mobile number." }
-        }
+        val party = validatedParty(input.getJSONObject("party"))
         val items = input.getJSONArray("items")
         require(items.length() in 1..250) { "Add between 1 and 250 products." }
         val normalized = JSONArray()
@@ -154,13 +167,13 @@ internal object BillRules {
             central = Math.addExact(central, (gross - taxable + 1) / 2)
         }
         require(grand > 0) { "The invoice total must be greater than ₹0.00." }
-        require((identifier.isEmpty() && !interstate && grand < 5_000_000) || (name.isNotEmpty() && address.isNotEmpty())) {
+        require((party.getString("gstin").isEmpty() && !interstate && grand < 5_000_000) || (party.getString("name").isNotEmpty() && party.getString("address").isNotEmpty())) {
             "Enter the recipient name and address for this invoice."
         }
         val draft = JSONObject().put("id", id).put("date", date).put("supply", supply).put("reverse", false)
             .put("revision", input.optLong("revision", 0)).put("edit_index", -1).put("entry", JSONObject())
             .put("items", normalized)
-            .put("party", JSONObject().put("name", name).put("address", address).put("gstin", identifier).put("mobile", mobile))
+            .put("party", party)
         // Keep optional draft fields identical to the saved desktop request.
         if (input.has("tax_type")) draft.put("tax_type", taxType)
         if (input.has("transaction")) draft.put("transaction", transaction)

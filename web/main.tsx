@@ -709,7 +709,8 @@ function Studio({ initial }: { initial: Initial }) {
         <p>Invoice <strong className="sp-mono">{currentProposal?.number ?? currentProposal?.linked?.currentNext ?? currentProposal?.linked?.lastKnown}</strong></p>}
       <p className="quiet-text">{authorityHolder === 'desktop'
         ? 'This invoice will be finalized and saved locally.'
-        : 'Phone currently holds billing authority. Connect Desktop Link to return billing to Windows, or keep saving drafts offline.'}</p>
+        : 'Phone holds billing authority. Finalize through the connected phone or return billing to Windows.'}</p>
+      {authorityHolder === 'phone' && <Button kind="outlined" disabled={busy} onClick={()=>{close();openPage('/settings#link');}}>Return billing to Windows</Button>}
     </> : <p>{isDesktop() ? 'Assign the invoice number and archive the original before opening the print dialog.'
       : preferences.auto_pdf ? 'Assign a TST invoice number and download a printable PDF.' : 'Assign a TST invoice number and archive the PDF.'}</p>}</Dialog>}
   </div>;

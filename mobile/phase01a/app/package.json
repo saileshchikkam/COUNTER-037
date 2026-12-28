@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "start": "react-native start --host 127.0.0.1 --port 8081",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

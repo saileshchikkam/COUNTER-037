@@ -14,3 +14,7 @@ Use one maintained Windows implementation and one maintained Android implementat
 - Keep shared 0.6.2-dev source and separate product/edition identities. Preserve the installed signing certificate during Android updates; use the established public developer certificate for existing development pilots. A different public release key requires an explicitly planned compatible migration. Never uninstall to bypass signature checks.
 - Preserve dirty drafts and settings during single-flight refresh, retain catalog conflicts for review, derive GST rates from immutable invoice items, and keep original PDF bytes and document marks intact. Export feedback must follow actual file completion. Use native-supported share/download flows and typed Excel cells.
 - Use signed edition/platform-specific update metadata, verified recovery checkpoints and the Windows UI/worker guard. Keep remote hosting optional and separately authorized. See [Phase 05G acceptance](docs/audits/COUNTER-MOBILE-PHASE05G.md). Phase 06 and production remain gated.
+
+## Phase 06 RC5 public baseline
+
+Public candidate 1.0.0-rc5, Android versionCode 6, preserves the established developer signing identity for compatible pilot updates and both supported ABIs. Do not publish or merge without owner approval. Use only synthetic data and reviewed shared source. See docs/audits/COUNTER-MOBILE-PHASE06-PUBLIC.md.

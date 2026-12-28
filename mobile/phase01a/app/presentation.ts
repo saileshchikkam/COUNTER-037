@@ -20,10 +20,26 @@ export const currency = (paise: string | number | null | undefined) => {
   return sign + '\u20b9' + grouped + '.' + String(amount % 100n).padStart(2,'0');
 };
 export const gstRates = (items: readonly {rate:number}[] = []) => [...new Set(items.map(item=>item.rate))].sort((a,b)=>a-b).map(rate=>rate+'%').join(', ');
+export const bottomClearance = (keyboardOpen:boolean, inset:number, navHeight:number, summaryHeight:number) =>
+  keyboardOpen ? 16 : Math.max(0,inset)+8+Math.max(0,navHeight)+(summaryHeight>0?summaryHeight+6:0)+12;
+export const synchronizationLabel = (state: {
+  paired?:boolean; connected?:boolean; standalone?:boolean; setupRequired?:boolean;
+  pending?:number; catalogPending?:number; libraryPending?:boolean; conflictCount?:number;
+  catalogConflicts?:readonly unknown[]; reason?:string;
+} | undefined, refreshing:boolean) => {
+  if (state?.conflictCount || state?.catalogConflicts?.length || state?.reason?.includes('checkpoint')) return 'Synchronization needs attention';
+  if (refreshing) return 'Synchronizing…';
+  if (state?.setupRequired) return 'Set up mobile billing';
+  if (state?.standalone && !state.paired) return state.catalogPending?'Standalone · catalog changes pending':'Standalone · saved on phone';
+  if (!state?.paired) return 'Connect to desktop';
+  const pending=!!(state.pending||state.catalogPending||state.libraryPending);
+  if (!state.connected) return pending?'Offline · changes pending':'Offline · saved locally';
+  return pending?'Connected · changes pending':'Connected · synchronized';
+};
 export const activeDestination = (screen: string, origin: string): string => {
   if (['Invoice','Invoices'].includes(screen)) return 'Invoices';
   if (['Billing','Preview'].includes(screen)) return 'Billing';
-  if (['Products','Customers','Product entry','Customer record'].includes(screen)) return origin;
+  if (['Products','Customers','Product entry','Customer record','Saved drafts'].includes(screen)) return origin;
   if (screen === 'Home') return 'Home';
   return 'Settings';
 };

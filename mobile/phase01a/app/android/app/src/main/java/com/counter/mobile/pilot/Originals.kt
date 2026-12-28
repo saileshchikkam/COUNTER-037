@@ -398,7 +398,7 @@ class OriginalPreviewActivity : Activity() {
         val dark=intent.getBooleanExtra("dark",false)
         val surface=Color.parseColor(if(dark)"#1C1C1C" else "#FFFFFF")
         val ink=Color.parseColor(if(dark)"#F5F5F5" else "#171717")
-        val canvas=Color.parseColor(if(dark)"#101010" else "#E5E5E5")
+        val canvas=Color.parseColor(if(dark)"#121212" else "#F1F1F1")
         WindowCompat.setDecorFitsSystemWindows(window,false)
         window.isNavigationBarContrastEnforced=false
         WindowCompat.getInsetsController(window,window.decorView).apply {
@@ -412,24 +412,34 @@ class OriginalPreviewActivity : Activity() {
             insets
         }
         fun control(label:String,click:(View)->Unit)=Button(this).apply {
-            text=label; isAllCaps=false; textSize=15f; setTextColor(ink); minHeight=dp(48); minWidth=dp(48)
-            backgroundTintList=android.content.res.ColorStateList.valueOf(Color.parseColor(if(dark)"#383838" else "#E5E5E5"))
+            text=label; isAllCaps=false; textSize=14f; setTextColor(ink); minHeight=dp(48); minWidth=dp(48)
+            val shape=android.graphics.drawable.GradientDrawable().apply {
+                setColor(surface)
+                cornerRadius=dp(8).toFloat()
+                setStroke(dp(1),Color.parseColor(if(dark)"#8B8B8B" else "#707070"))
+            }
+            val ripple=android.content.res.ColorStateList.valueOf(Color.parseColor(if(dark)"#33FFFFFF" else "#22000000"))
+            background=android.graphics.drawable.RippleDrawable(ripple,shape,null)
+            stateListAnimator=null
+            elevation=0f
+            setPadding(dp(12),dp(6),dp(12),dp(6))
+            typeface=Typeface.createFromAsset(assets,"fonts/google-sans-flex-600.ttf")
             setOnClickListener(click)
         }
         val controls=LinearLayout(this).apply {
-            orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL; setPadding(dp(12),dp(8),dp(16),dp(8))
+            orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL; setPadding(dp(12),dp(4),dp(16),dp(4))
         }
         val back=control("Back"){finish()}.apply{contentDescription="Back to invoice details"}
         controls.addView(back)
         val heading=TextView(this).apply {
             text="Invoice "+intent.getStringExtra("number").orEmpty()
-            textSize=20f;setTypeface(null,Typeface.BOLD);setTextColor(ink);setPadding(dp(12),0,0,0)
+            textSize=18f;typeface=Typeface.createFromAsset(assets,"fonts/google-sans-flex-700.ttf");setTextColor(ink);setPadding(dp(12),0,0,0)
         }
         controls.addView(heading,LinearLayout.LayoutParams(0,-2,1f))
         root.addView(controls)
         val image=ZoomPageView(this).apply{setBackgroundColor(canvas)}
         root.addView(image,LinearLayout.LayoutParams(-1,0,1f))
-        val status=TextView(this).apply{setTextColor(ink);textSize=15f;gravity=Gravity.CENTER;setPadding(dp(12),dp(8),dp(12),dp(8))}
+        val status=TextView(this).apply{setTextColor(ink);textSize=13f;typeface=Typeface.createFromAsset(assets,"fonts/google-sans-flex-500.ttf");gravity=Gravity.CENTER;setPadding(dp(12),dp(6),dp(12),dp(6))}
         root.addView(status)
         val footer=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER;setPadding(dp(16),0,dp(16),dp(8))}
         val previous=control("Previous"){}

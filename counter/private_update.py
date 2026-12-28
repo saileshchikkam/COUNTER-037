@@ -35,9 +35,10 @@ APK_SIGNER = '228a3e7e2d6c391024d2b770472fa94b3d6385f7d9a60ccaef0406e5ffc2187a'
 
 
 def version(value):
-    match = re.fullmatch(r'(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})-dev', value or '')
+    match = re.fullmatch(r'(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})-(?:dev|rc([1-9]\d{0,4}))', value or '')
     require(match is not None, 'The release has an unsupported pilot version.')
-    return tuple(map(int, match.groups()))
+    major, minor, patch, candidate = match.groups()
+    return int(major), int(minor), int(patch), int(candidate or 0)
 
 
 def read_json(raw):

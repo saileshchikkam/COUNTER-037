@@ -69,18 +69,20 @@ export function Editor({ record, proposedNumber, linkedNumberHint, currentBusine
             <Field label="Invoice number" readOnly value={issued ? record.number : proposedNumber ?? (linkedNumberHint ? '—' : 'Checking sequence')} />
             {!issued && openNumbering && <IconButton icon="edit" label="Open invoice numbering settings" disabled={busy} onClick={openNumbering} />}
           </div>
-          <Field id="invoice-date" label="Dated" type="date" value={record.date} readOnly={issued || busy}
-            onValue={date => { if (date) update({ date }); }} />
+          <div className="invoice-date-field">
+            <Field id="invoice-date" label="Dated" type="date" value={record.date} readOnly={issued || busy}
+              onValue={date => { if (date) update({ date }); }} />
+            {!issued && currentBusinessDate && currentBusinessDate !== record.date && <div className="linked-date-review" role="status">
+              <small>Today is {currentBusinessDate}. Review the date before finalizing.</small>
+              <button type="button" disabled={busy} onClick={()=>update({date: currentBusinessDate})}>Use today's date</button>
+            </div>}
+          </div>
           <Select id="supply" label="Place of supply" value={record.supply} disabled={issued || busy}
             options={states} onValue={supply => update({ supply, tax_type: undefined })} />
           <Select id="reverse" label="Reverse charge" value={record.reverse ? 'yes' : 'no'} disabled={issued || busy}
             options={[[ 'no', 'No' ], [ 'yes', 'Yes' ]]} onValue={reverse => update({ reverse: reverse === 'yes' })} />
         </div>
         {!issued && <small className="number-hint">{linkedNumberHint ?? 'Invoice number is assigned on finalization.'}</small>}
-        {!issued && currentBusinessDate && currentBusinessDate !== record.date && <div className="linked-date-review" role="status">
-          <p>This draft is dated {record.date}. Today in Asia/Kolkata is {currentBusinessDate}. Your customer and items will be preserved. Review the updated draft before finalizing.</p>
-          <Button kind="outlined" disabled={busy} onClick={()=>update({date: currentBusinessDate})}>Update to today's date</Button>
-        </div>}
         {!issued && isProduction() && <label><input type="checkbox" checked={record.transaction === 'ordinary-domestic-goods'}
           disabled={busy} onChange={event => update({ transaction: event.currentTarget.checked ? 'ordinary-domestic-goods' : '' })} />
           Ordinary domestic goods with the applicable place of supply confirmed</label>}

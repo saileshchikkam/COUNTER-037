@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {financialYear, monthLabel, readableDate, currency, activeDestination, gstRates} from './presentation.ts';
+import {financialYear, monthLabel, readableDate, currency, activeDestination, gstRates, bottomClearance, synchronizationLabel} from './presentation.ts';
 assert.equal(financialYear(2026), '2026\u201327');
 assert.equal(monthLabel('2026-12'), 'Dec 2026');
 assert.equal(readableDate('2026-12-24'), '24 Dec 2026');
@@ -31,3 +31,14 @@ for (const mode of ['light','dark']) {
   }
 }
 console.log('PASS: 13 presentation assertions and 16 contrast checks');
+
+assert.equal(bottomClearance(false,24,60,0),104);
+assert.equal(bottomClearance(false,48,60,62),196);
+assert.equal(bottomClearance(true,48,60,62),16);
+assert.equal(synchronizationLabel({paired:true,connected:true},false),'Connected · synchronized');
+assert.equal(synchronizationLabel({paired:true,connected:true,pending:1},false),'Connected · changes pending');
+assert.equal(synchronizationLabel({paired:true,connected:false,pending:1},false),'Offline · changes pending');
+assert.equal(synchronizationLabel({paired:true,connected:true,catalogConflicts:[{}]},true),'Synchronization needs attention');
+assert.equal(synchronizationLabel({paired:true,connected:true},true),'Synchronizing…');
+assert.equal(synchronizationLabel({standalone:true,catalogPending:1},false),'Standalone · catalog changes pending');
+console.log('PASS: 9 preview layout and synchronization presentation checks');

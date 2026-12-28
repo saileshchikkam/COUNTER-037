@@ -123,6 +123,7 @@ class PilotModule(private val context: ReactApplicationContext) : ReactContextBa
         "editionLabel" to BuildConfig.EDITION_LABEL,
         "qrScheme" to BuildConfig.QR_SCHEME,
         "allowStandaloneProfile" to BuildConfig.ALLOW_STANDALONE_PROFILE,
+        "previewMode" to (BuildConfig.DEBUG && context.packageName.endsWith(".preview")),
     )
 
     @ReactMethod
@@ -142,6 +143,7 @@ class PilotModule(private val context: ReactApplicationContext) : ReactContextBa
 
     @ReactMethod
     fun pair(data: String, promise: Promise) = run(promise) {
+        check(!BuildConfig.DEBUG || !context.packageName.endsWith(".preview")) { "The preview uses isolated synthetic data. Pairing is unavailable." }
         link.pair(data)
         synchronize("", reportFailure = true)
     }
@@ -200,6 +202,19 @@ class PilotModule(private val context: ReactApplicationContext) : ReactContextBa
     }
 
     @ReactMethod
+    fun resumeBill(id: String, promise: Promise) = run(promise) { ledger.resumeBill(id) }
+
+    @ReactMethod
+    fun confirmStandaloneClock(date: String, promise: Promise) = run(promise) { ledger.confirmStandaloneClock(date) }
+
+    @ReactMethod
+    fun resolveCatalogConflict(op: String, revision: String, keepPhone: Boolean, promise: Promise) = run(promise) {
+        synchronize("", reportFailure = true)
+        ledger.resolveCatalogConflict(op, revision, keepPhone)
+        synchronize("")
+    }
+
+    @ReactMethod
     fun newBill(promise: Promise) = run(promise) { ledger.freshBill() }
 
     @ReactMethod
@@ -245,12 +260,8 @@ class PilotModule(private val context: ReactApplicationContext) : ReactContextBa
 
     @ReactMethod
     fun systemBars(dark: Boolean) {
-        val activity=context.currentActivity ?: return
-        activity.runOnUiThread {
-            activity.window.isNavigationBarContrastEnforced=false
-            androidx.core.view.WindowCompat.getInsetsController(activity.window,activity.window.decorView)
-                .isAppearanceLightNavigationBars=!dark
-        }
+        val activity=context.currentActivity as? MainActivity ?: return
+        activity.runOnUiThread { activity.applySystemBars(dark) }
     }
 
     @ReactMethod
@@ -432,6 +443,10 @@ class PilotModule(private val context: ReactApplicationContext) : ReactContextBa
 
     private fun synchronize(address: String, reportFailure: Boolean = false) {
         connected = false
+        if (BuildConfig.DEBUG && context.packageName.endsWith(".preview")) {
+            if (reportFailure) throw DesktopLinkIssue("Preview is offline. Synthetic records remain available.")
+            return
+        }
         try {
             link.sync(address)
             connected = true

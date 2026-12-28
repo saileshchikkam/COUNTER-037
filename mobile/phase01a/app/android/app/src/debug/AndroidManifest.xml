@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+    <!-- Metro is local and enabled exclusively in preview debug builds. -->
+    <application android:usesCleartextTraffic="true" tools:replace="android:usesCleartextTraffic">
+        <activity android:name=".PreviewSeedActivity" android:exported="true" android:permission="android.permission.DUMP" />
+    </application>
+</manifest>

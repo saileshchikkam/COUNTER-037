@@ -1,13 +1,13 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {
   AccessibilityInfo, Animated, AppState, BackHandler, DeviceEventEmitter, FlatList, Image, Keyboard, KeyboardAvoidingView, NativeModules, PermissionsAndroid,
-  Platform, Pressable, RefreshControl, ScrollView, Share, StatusBar, Text, View, useColorScheme,
+  Platform, Pressable, RefreshControl, ScrollView, Share, StatusBar, Text, View, useColorScheme, useWindowDimensions,
 } from 'react-native';
 import {SafeAreaProvider, SafeAreaView, useSafeAreaInsets} from 'react-native-safe-area-context';
 import {mobileStyles, scheme} from './precision';
 import states from './states.json';
 import {Icon, OutlinedField, Selection} from './Components';
-import {currency as money, financialYear, readableDate, monthLabel, activeDestination, gstRates} from './presentation';
+import {currency as money, financialYear, readableDate, monthLabel, activeDestination, gstRates, bottomClearance, synchronizationLabel} from './presentation';
 
 type Party = {name?: string; address?: string; gstin?: string; mobile?: string};
 type Item = {description: string; hsn: string; quantity: string; unit: string; price: string;
@@ -19,6 +19,8 @@ type Preview = {result: {lines: string[]; totals: Record<string,string | null>;
   groups: Array<Record<string,string | number | null>>}; words: string};
 type CatalogItem = Item & {id: string; revision?: string; archived?: boolean; pending?: boolean};
 type CatalogParty = Party & {id: string; revision?: string; archived?: boolean; pending?: boolean};
+type SavedDraft = {id:string;date:string;customer:string;itemCount:number};
+type CatalogConflict = {op:string;kind:'products'|'customers';id?:string;error:string;value:Item|Party;archive?:boolean;resolutionPending?:boolean};
 type DownloadedPdf = {id:string;number:string;name:string};
 type NumberingConfig = {year: number; revision: number; initial: number; padding: number; pad: boolean;
   use_prefix: boolean; prefix: string; use_year: boolean; separator: string; head: string; reason?: string};
@@ -35,8 +37,8 @@ type Status = {download?:DownloadedPdf;paired: boolean; connected: boolean; read
   authorityHolder?: 'desktop' | 'phone'; authorityLabel?: string; authorityRevision?: number;
   pendingTarget?: '' | 'desktop' | 'phone'; conflictCount?: number;
   archived?: Record<string, 'ready' | 'cached' | 'pending' | 'retry'>; lastSync?: string; catalogPending?: number;
-  catalogConflicts?: {op: string; kind: 'products' | 'customers'; id?: string; error: string; value: Item | Party}[]};
-type LibraryRow = CatalogItem | CatalogParty | Receipt;
+  catalogConflicts?: CatalogConflict[]; savedDraftCount?:number; confirmDateRequired?:boolean};
+type LibraryRow = CatalogItem | CatalogParty | Receipt | SavedDraft;
 type Page = {rows: LibraryRow[]; more: boolean; years?: number[]; months?: string[]};
 type PilotUpdate = {state: string; latest: string; checked: string; notes: string; bytes: number; progress?: number};
 type Pilot = {
@@ -54,10 +56,13 @@ type Pilot = {
   appearance(mode: Status['appearance']): Promise<string>;
   saveNumbering(data: string): Promise<string>;
   activateStandalone(): Promise<string>;
+  confirmStandaloneClock(date:string):Promise<string>;
+  resumeBill(id:string):Promise<string>;
+  resolveCatalogConflict(op:string,revision:string,keepPhone:boolean):Promise<string>;
   saveProfile(data: string): Promise<string>;
   setReadableCustomerNames(enabled: boolean): Promise<string>;
   editionId?: string; brandName?: string; editionLabel?: string; qrScheme?: string;
-  allowStandaloneProfile?: boolean; appVersion?: string;
+  allowStandaloneProfile?: boolean; appVersion?: string; previewMode?:boolean;
   pdf?: (id: string, action: string) => Promise<string>;
 };
 
@@ -67,7 +72,7 @@ const brand = pilot?.brandName || 'COUNTER-037';
 const editionLabel = pilot?.editionLabel || (editionId === 'public' ? 'Public edition' : 'Private edition');
 const tabs = ['Home', 'Billing', 'Invoices', 'Settings'] as const;
 type Tab = typeof tabs[number];
-type Screen = Tab | 'Product entry' | 'Products' | 'Customers' | 'Preview' | 'Desktop Link' | 'About' | 'Invoice' | 'Customer record' | 'Advanced Connection Settings' | 'Business Profile' | 'Invoice Settings' | 'Software Updates' | 'Diagnostic Report';
+type Screen = Tab | 'Product entry' | 'Products' | 'Customers' | 'Preview' | 'Desktop Link' | 'About' | 'Invoice' | 'Customer record' | 'Advanced Connection Settings' | 'Business Profile' | 'Invoice Settings' | 'Software Updates' | 'Diagnostic Report' | 'Saved drafts' | 'Catalog conflict';
 
 const emptyItem: Item = {description: '', hsn: '', quantity: '1', unit: 'Nos', list_price: '', price: '', rate: 18};
 async function allowNetwork() {
@@ -83,15 +88,23 @@ function Workspace() {
   const [status, setStatus] = useState<Status>();
   const dark = status?.appearance === 'dark' || (status?.appearance !== 'light' && system === 'dark');
   const theme = scheme[dark ? 'dark' : 'light'];
-  useEffect(()=>{pilot.systemBars(dark);},[dark]);
   const s = mobileStyles(theme);
   const [screen, setScreen] = useState<Screen>('Home');
   const insets=useSafeAreaInsets();
+  const {width,fontScale}=useWindowDimensions();
+  const narrowQuickActions=width<320 || width/fontScale<290;
+  useEffect(()=>{
+    pilot.systemBars(dark);
+    const listener=AppState.addEventListener('change',state=>{if(state==='active')pilot.systemBars(dark);});
+    return ()=>listener.remove();
+  },[dark,insets.bottom]);
   const history=useRef<Screen[]>([]);
   const [origin,setOrigin]=useState<Tab>('Billing');
   const [reduce,setReduce]=useState(false);
   const [keyboardOpen,setKeyboardOpen]=useState(false);
-  const [navHeight,setNavHeight]=useState(72);
+  const [navHeight,setNavHeight]=useState(60);
+  const [summaryHeight,setSummaryHeight]=useState(62);
+  const [liveSummary,setLiveSummary]=useState<{draft:Draft;result:Preview['result']}>();
   const [thumbnail,setThumbnail]=useState<{data:string;ratio:number;pages:number}>();
   const [configured,setConfigured]=useState<boolean>();
   useEffect(()=>{
@@ -112,6 +125,8 @@ function Workspace() {
   const [downloaded,setDownloaded]=useState<DownloadedPdf>();
   const [pdfBusy,setPdfBusy]=useState<string>();
   const [search, setSearch] = useState('');
+  const [catalogFilter,setCatalogFilter]=useState<'active'|'archived'|'all'>('active');
+  const [conflictReview,setConflictReview]=useState<{change:CatalogConflict;current:CatalogItem|CatalogParty}>();
   const [year, setYear] = useState<number>();
   const [month, setMonth] = useState('');
   const [offset, setOffset] = useState(0);
@@ -176,18 +191,18 @@ function Workspace() {
     }, 150);
     return () => {active=false; clearTimeout(timer);};
   }, [screen,item.description,item.hsn]);
-  const paged = screen === 'Products' || screen === 'Customers' || screen === 'Invoices';
+  const paged = screen === 'Products' || screen === 'Customers' || screen === 'Invoices' || screen === 'Saved drafts';
   useEffect(() => {
     if (!paged) return;
     let active = true;
     setPageLoading(true);setPageError(false);
     const timer = setTimeout(() => {
-      void pilot.page(screen.toLowerCase(), search, offset, year ?? 0, month).then(raw => {
+      void pilot.page(screen==='Saved drafts'?'drafts':screen.toLowerCase(), search, offset, year ?? 0, screen==='Invoices'?month:catalogFilter).then(raw => {
         if (active) {setPage(JSON.parse(raw) as Page); setPageLoading(false);}
       }).catch(() => {if (active) {setPageLoading(false);setPageError(true);}});
     }, 130);
     return () => { active = false; clearTimeout(timer); };
-  }, [paged, screen, search, offset, year, month, status]);
+  }, [paged, screen, search, offset, year, month, catalogFilter, status]);
   const [manual, setManual] = useState('');
   const [releaseAccess, setReleaseAccess] = useState('');
   const [pilotUpdate, setPilotUpdate] = useState<PilotUpdate>();
@@ -209,6 +224,13 @@ function Workspace() {
   const commandPending = useRef(false);
   const paired = useRef(false);
   const subtitle = useRef(new Animated.Value(0)).current;
+  const transition = useRef(new Animated.Value(1)).current;
+  useEffect(()=>{
+    transition.setValue(reduce?1:.94);
+    const animation=Animated.timing(transition,{toValue:1,duration:reduce?0:120,useNativeDriver:true});
+    animation.start();
+    return ()=>animation.stop();
+  },[screen,reduce,transition]);
   useEffect(() => {
     Animated.timing(subtitle, {toValue: 1, duration: reduce?0:260, useNativeDriver: true}).start();
   }, [subtitle,reduce]);
@@ -230,7 +252,7 @@ function Workspace() {
           draftRef.current=current.draft; setDraft(current.draft);
         }
       } catch (failure) {
-        setNotice(failure instanceof Error ? failure.message : 'The operation could not be completed.');
+        if(!quiet || !draftRef.current) setNotice(failure instanceof Error ? failure.message : 'The operation could not be completed.');
       }
     })();
     inFlight.current = execution;
@@ -272,7 +294,7 @@ function Workspace() {
           await allowNetwork();
           const raw=await pilot.syncNow();
           const result=JSON.parse(raw) as Status;
-          setNotice(result.conflictCount||result.catalogConflicts?.length?'Review synchronization conflicts':result.connected ? (result.pending||result.catalogPending||result.libraryPending?'Updated · Synchronization pending':'Synchronized'):'Refreshed locally · Unable to connect');
+          setNotice(result.conflictCount||result.catalogConflicts?.length?'':result.connected ? (result.pending||result.catalogPending||result.libraryPending?'Updated · Synchronization pending':'Synchronized'):'Refreshed locally · Unable to connect');
           return raw;
         } catch {
           const raw=await pilot.status(); setNotice('Refreshed locally · Unable to connect'); return raw;
@@ -308,10 +330,24 @@ function Workspace() {
     return ()=>clearInterval(timer);
   },[configured,releaseAccess,pilotUpdate?.state,screen]);
   const currentDraft = draftRef.current ?? draft;
-  const navigate=(next:Screen)=>{Keyboard.dismiss();if(next==='Invoice Settings')setNumInitKey('');if(next==='Business Profile')setProfInitKey('');setScreen(next);setNotice('');setSearch('');setOffset(0);setPage({rows:[],more:false});};
+  // Use the native financial engine for the display total. It never allocates a number.
+  useEffect(()=>{
+    if(screen!=='Billing'||!currentDraft?.items.length)return;
+    let active=true;
+    const snapshot=currentDraft;
+    const timer=setTimeout(()=>{
+      void pilot.previewBill(JSON.stringify(snapshot)).then(raw=>{
+        if(active)setLiveSummary({draft:snapshot,result:(JSON.parse(raw) as Preview).result});
+      }).catch(()=>{if(active)setLiveSummary(undefined);});
+    },180);
+    return ()=>{active=false;clearTimeout(timer);};
+  },[screen,currentDraft]);
+  const billTotals=liveSummary?.draft===currentDraft?liveSummary?.result:undefined;
+  const navigate=(next:Screen)=>{Keyboard.dismiss();if(next==='Invoice Settings')setNumInitKey('');if(next==='Business Profile')setProfInitKey('');setScreen(next);setNotice('');setSearch('');setCatalogFilter('active');setOffset(0);setPage({rows:[],more:false});};
   const show=(next:Screen)=>{
     if(screen===next)return;
     if(screen==='Settings')setOrigin('Settings');
+    if(screen==='Home')setOrigin('Home');
     if(screen==='Billing'||(screen==='Product entry'&&!catalogEdit))setOrigin('Billing');
     history.current.push(screen);navigate(next);
   };
@@ -333,10 +369,17 @@ function Workspace() {
     return ()=>{active=false;listener.remove();};
   },[]);
   useEffect(()=>{const back=BackHandler.addEventListener('hardwareBackPress',goBack);return ()=>back.remove();},[screen,keyboardOpen]);
-  const newBill=()=>{
-    if(currentDraft&&(currentDraft.items.length||Object.values(currentDraft.party).some(Boolean))){goTab('Billing');return;}
-    void update(async()=>{const result=await pilot.newBill();goTab('Billing');return result;},false,true);
-  };
+  const hasDraft=!!(currentDraft&&(currentDraft.items.length||Object.values(currentDraft.party).some(Boolean)));
+  const newBill=()=>void update(async()=>{
+    if(currentDraft)await pilot.saveBill(JSON.stringify(currentDraft));
+    const result=hasDraft?await pilot.newBill():await pilot.status();
+    setItem({...emptyItem});setPreview(undefined);setEdit(undefined);goTab('Billing');return result;
+  },false,true);
+  const resumeBill=(id:string)=>void update(async()=>{
+    if(currentDraft)await pilot.saveBill(JSON.stringify(currentDraft));
+    const raw=await pilot.resumeBill(id);
+    setItem({...emptyItem});setPreview(undefined);setEdit(undefined);goTab('Billing');return raw;
+  },false,true);
   const openReceipt=(row:Receipt)=>{setSelected(row);history.current=['Invoices'];navigate('Invoice');};
   useEffect(()=>{
     setThumbnail(undefined);
@@ -346,8 +389,8 @@ function Workspace() {
     return ()=>{active=false;};
   },[screen,selected?.id,status?.archived?.[selected?.id??'']]);
 
-  const action=(label:string,press:()=>void,secondary=false,disabled=false,icon?:string,fill=false)=>
-    <Pressable key={label} accessibilityRole="button" accessibilityState={{disabled}} disabled={disabled} onPress={press}
+  const action=(label:string,press:()=>void,secondary=false,disabled=false,icon?:string,fill=false,accessibleLabel?:string)=>
+    <Pressable key={label} accessibilityRole="button" accessibilityLabel={accessibleLabel??label} accessibilityState={{disabled}} disabled={disabled} onPress={press}
       style={({pressed})=>[s.action,secondary&&s.secondary,disabled&&s.disabled,pressed&&!disabled&&{opacity:.76},fill&&{flex:1}]}>
       {icon&&<Icon name={icon} color={secondary?theme.primary:theme.onPrimary}/>}
       <Text style={[s.actionLabel,secondary&&s.secondaryLabel]}>{label}</Text>
@@ -386,7 +429,7 @@ function Workspace() {
     void update(async () => {
       const result = await pilot.catalog(kind, JSON.stringify(value), id ?? null, revision ?? null, archiveValue == null ? null : String(archiveValue));
       popScreen();
-      setNotice('Change saved on the phone. Reconnect to synchronize.');
+      setNotice(status?.standalone?'Catalog saved':'Change saved on the phone. Reconnect to synchronize.');
       return result;
     });
   };
@@ -422,7 +465,7 @@ function Workspace() {
         const result=(JSON.parse(raw) as Status).download;
         if(!result)throw Error('Could not verify the downloaded PDF.');
         setDownloaded(result);
-        setNotice('PDF downloaded · '+result.name);
+        setNotice('');
         if(await pilot.downloadPermissionNeeded().catch(()=>false)){
           const permission=await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS).catch(()=>null);
           if(permission===PermissionsAndroid.RESULTS.GRANTED)void pilot.notifyLastDownload();
@@ -433,21 +476,16 @@ function Workspace() {
   });
   const archive = (id: string) => status?.archived?.[id] ?? (selected?.id === id ? selected.documentStatus : status?.recent?.find(row=>row.id===id)?.documentStatus);
   const recentRows = status?.recent ?? [];
-  const syncLabel = status?.conflictCount || status?.reason?.includes('checkpoint') || status?.catalogConflicts?.length ? 'Synchronization needs attention'
-    : status?.setupRequired ? 'Choose standalone billing or pair Desktop Link'
-    : status?.standalone && !status?.paired ? 'Standalone phone billing'
-    : !status?.paired ? 'Pair with Desktop Link'
-    : busy && screen==='Desktop Link' ? 'Synchronizing / connecting'
-    : status.authorityHolder === 'desktop' ? (status.connected ? 'Windows active · Phone companion' : 'Windows holds billing')
-    : !status.connected ? 'Offline — saved on phone'
-    : status.pending ? 'Invoices awaiting synchronization'
-    : (status.catalogPending || status.libraryPending) ? 'Library updates awaiting synchronization' : 'All invoices synced';
+  const syncLabel = synchronizationLabel(status,refreshing||(busy&&screen==='Desktop Link'));
+  const syncWarning=!!(status?.conflictCount||status?.catalogConflicts?.length||status?.reason?.includes('checkpoint'));
   const ratesLabel=(receipt:Receipt)=>gstRates(receipt.draft?.items);
-  const receiptRow=(receipt:Receipt)=><Pressable key={receipt.id} style={s.detailRow} accessibilityRole="button" onPress={()=>openReceipt(receipt)}>
-    <Icon name="invoices" color={theme.primary}/><View style={{flex:1,gap:4}}>
-      <Text style={s.strong}>{receipt.number} · {receipt.customer||'Walk-in customer'}</Text>
-      <Text style={s.label}>{readableDate(receipt.date)} · {archive(receipt.id)==='cached'?'Original saved':archive(receipt.id)==='ready'?'Original on desktop':'Original pending'}</Text>
-      {!!ratesLabel(receipt)&&<Text style={s.label}>GST {ratesLabel(receipt)}</Text>}<Text style={s.strong}>{money(receipt.grossPaise)}</Text></View><Icon name="chevron" color={theme.primary}/>
+  const receiptRow=(receipt:Receipt)=><Pressable key={receipt.id} style={({pressed})=>[s.detailRow,pressed&&{opacity:.7}]} accessibilityRole="button"
+    accessibilityLabel={'Invoice '+receipt.number+', '+(receipt.customer||'Walk-in customer')+', '+readableDate(receipt.date)+', '+money(receipt.grossPaise)+(ratesLabel(receipt)?', GST '+ratesLabel(receipt):'')} onPress={()=>openReceipt(receipt)}>
+    <View style={{flex:1,gap:3}}>
+      <View style={s.row}><Text style={s.strong}>#{receipt.number}</Text><Text style={s.amount}>{money(receipt.grossPaise)}</Text></View>
+      <Text style={s.body}>{receipt.customer||'Walk-in customer'}</Text>
+      <Text style={s.label}>{readableDate(receipt.date)}{ratesLabel(receipt)?' · GST '+ratesLabel(receipt):''} · {(archive(receipt.id)??receipt.documentStatus)==='cached'?'PDF saved':(archive(receipt.id)??receipt.documentStatus)==='ready'?'PDF on desktop':'PDF pending'}</Text>
+    </View><Icon name="chevron" color={theme.muted} size={18}/>
   </Pressable>;
   let content: React.ReactNode;
   switch (screen) {
@@ -455,7 +493,7 @@ function Workspace() {
       content=<><View style={s.brand}>
         <Image accessible={false} source={{uri:'pilot_mark'}} resizeMode="contain" style={[s.brandMark, editionId === 'public' && {tintColor: undefined}]}/>
         <View style={s.brandText}><Text accessibilityRole="header" style={s.brandTitle}>{brand}</Text>
-          <Animated.Text style={[s.label,{opacity:subtitle}]}>GST Billing Studio</Animated.Text></View></View>
+          <Animated.Text style={[s.label,{opacity:subtitle}]}>GST Billing Studio{pilot.previewMode?' · Preview':''}</Animated.Text></View></View>
         {status?.setupRequired && section(<>
           {sectionTitle('Set up mobile billing')}
           {description('Choose standalone phone billing or link this device with your Windows billing studio.')}
@@ -472,42 +510,67 @@ function Workspace() {
           {description('Add your business name, GSTIN, address, and state before issuing invoices.')}
           {action('Configure Business Profile',()=>show('Business Profile'),false,busy)}
         </>)}
-        {section(<>{description("Today's sales")}<Text style={s.heroValue}>{money(status?.todayGross)}</Text>
-          <View style={s.row}><View style={s.column}>{description('Issued today')}<Text style={s.value}>{status?.todayCount??'\u2014'}</Text></View>
-          <View style={s.column}>{description('Next invoice')}<Text style={s.value}>{status?.next??'\u2014'}</Text></View></View>
-          {description('Financial year '+(status?.year?financialYear(Number(String(status.year).slice(0,4))):'\u2014'))}
-          {action(currentDraft&&(currentDraft.items.length>0||Object.values(currentDraft.party).some(Boolean))?'Resume invoice':'New Invoice',newBill,false,busy||!status,'plus')}
-          {currentDraft&&(currentDraft.items.length>0||Object.values(currentDraft.party).some(Boolean))&&description('Saved draft available')}
-          <View style={s.status}><Icon name="sync" color={theme.primary}/><Text style={[s.label,{flex:1}]}>{syncLabel}</Text></View></>)}
-        {section(<><View style={s.row}>{sectionTitle('Recent invoices')}{action('View all',()=>goTab('Invoices'),true)}</View>
-          {recentRows.length?recentRows.slice(0,4).map(receiptRow):description('No invoices yet.')}</>)}</>;
+        <View style={s.dashboard}>
+          <View style={s.compactHeader}>{description("Today's sales")}{description('FY '+(status?.year?financialYear(Number(String(status.year).slice(0,4))):'—'))}</View>
+          <Text style={s.heroValue} accessibilityLabel={'Today’s sales '+money(status?.todayGross)}>{money(status?.todayGross)}</Text>
+          <View style={s.divider}/>
+          <View style={s.row}><View style={s.column}>{description('Issued today')}<Text style={s.value}>{status?.todayCount??'—'}</Text></View>
+            <View style={s.column}>{description('Next invoice')}<Text style={s.value}>{status?.next??'—'}</Text></View></View>
+        </View>
+        <View style={s.row}>
+          {action('New Invoice',newBill,false,busy||!status,'plus',true)}
+          {hasDraft&&action('Resume Draft',()=>goTab('Billing'),true,busy)}
+        </View>
+        {!!status?.savedDraftCount&&action('Saved drafts ('+status.savedDraftCount+')',()=>show('Saved drafts'),true,busy)}
+        {status?.confirmDateRequired&&section(<>{sectionTitle('Confirm business date')}{description('After restarting, confirm the device date before standalone billing.')}
+          {action('Confirm '+readableDate(status.day),()=>void update(()=>pilot.confirmStandaloneClock(status.day)),false,busy)}</>)}
+        <Pressable accessibilityRole="button" accessibilityLabel={'Desktop Link, '+syncLabel} onPress={()=>show('Desktop Link')} style={[s.section,{flexDirection:'row',alignItems:'center',minHeight:52,paddingVertical:8}]}>
+          <Icon name={syncWarning?'info':'sync'} color={syncWarning?theme.warning:theme.primary} size={21}/>
+          <View style={{flex:1,gap:2}}><Text style={syncWarning?s.warning:s.strong}>{syncLabel}</Text>
+            {status?.paired&&description(status.authorityHolder==='desktop'?'Windows holds billing authority':'Phone holds billing authority')}</View><Icon name="chevron" color={theme.muted} size={18}/>
+        </Pressable>
+        <View style={[s.row,narrowQuickActions&&{flexDirection:'column',alignItems:'stretch',flexWrap:'nowrap'}]}>
+          {action('Products',()=>show('Products'),true,false,'box',!narrowQuickActions)}
+          {action('Customers',()=>show('Customers'),true,false,'user',!narrowQuickActions)}
+        </View>
+        <View style={s.compactHeader}>{sectionTitle('Recent invoices')}{action('View all',()=>goTab('Invoices'),true)}</View>
+        <View style={s.compactList}>{recentRows.length?recentRows.slice(0,4).map(receiptRow):<View style={{paddingVertical:16}}>{description('No invoices yet. Start your first invoice from Home.')}</View>}</View></>;
       break;
     case 'Billing':
       content = currentDraft ? <>
-        {title('Billing Studio')}
+        <View style={s.compactHeader}>{title('Billing Studio')}{action('Add product',()=>capture(),false,false,'plus')}</View>
         {section(<>
-          {sectionTitle('Invoice details')}
-          {action('Invoice date · '+readableDate(currentDraft.date),()=>void pilot.pickDate(currentDraft.date).then(date=>{if(date)change({date});}).catch(()=>setNotice('Date selection unavailable.')),true,false,'calendar')}
-          {description('Invoice number assigned at finalization · ' + (status?.next ? 'Next ' + status.next : 'Authority unavailable'))}
-          {sectionTitle('Customer details')}
-          {field('Customer name', currentDraft.party.name ?? '', name => change({party: {...currentDraft.party, name}}))}
-          {field('Customer GSTIN / UIN', currentDraft.party.gstin ?? '', gstin => change({party: {...currentDraft.party, gstin}}))}
-          {field('Customer address', currentDraft.party.address ?? '', address => change({party: {...currentDraft.party, address}}), {multiline: true})}
-          {field('Customer mobile', currentDraft.party.mobile ?? '', mobile => change({party: {...currentDraft.party, mobile}}), {keyboardType:'phone-pad'})}
-          {action('Find customer', () => show('Customers'), true)}
-          <Selection label="Place of supply" value={currentDraft.supply} options={Object.entries(states).map(([value,label])=>({value,label:value+' · '+label}))} onChange={supply=>change({supply})} theme={theme}/>
-          {description(currentDraft.supply === (status?.profile?.state ?? '37') ? 'CGST + SGST' : 'IGST')}
+          <View style={s.compactHeader}><Text style={s.sectionHeading}>Invoice context</Text><View style={s.chip}>{description('Draft')}</View></View>
+          <View style={s.row}><View style={s.column}>{description('Invoice date')}
+            {action(readableDate(currentDraft.date),()=>void pilot.pickDate(currentDraft.date).then(date=>{if(date)change({date});}).catch(()=>setNotice('Date selection unavailable.')),true,false,'calendar')}</View>
+            <View style={s.column}>{description('Next eligible number')}<Text style={s.value}>{status?.next??'—'}</Text>{description('Assigned on finalization')}</View></View>
+          {status?.day&&currentDraft.date!==status.day&&<View style={s.feedback}>
+            <Text style={[s.label,{flex:1}]}>Today is {readableDate(status.day)}. Review the draft date before finalizing.</Text>
+            {action('Use today',()=>change({date:status.day}),true,busy)}
+          </View>}
         </>)}
-        {section(<>{sectionTitle('Products')}
+        {section(<>
+          <View style={s.compactHeader}>{sectionTitle('Customer details')}{action('Find customer',()=>show('Customers'),true,false,'search')}</View>
+          {field('Customer name', currentDraft.party.name ?? '', name => change({party: {...currentDraft.party, name}}))}
+          <View style={s.row}><View style={s.column}>{field('Mobile number', currentDraft.party.mobile ?? '', mobile => change({party: {...currentDraft.party, mobile}}), {keyboardType:'phone-pad'})}</View>
+            <View style={s.column}>{field('GSTIN / UIN', currentDraft.party.gstin ?? '', gstin => change({party: {...currentDraft.party, gstin}}))}</View></View>
+          {field('Customer address', currentDraft.party.address ?? '', address => change({party: {...currentDraft.party, address}}), {multiline:true})}
+          <View style={s.divider}/>
+          {sectionTitle('Tax and supply')}
+          <Selection label="Place of supply" value={currentDraft.supply} options={Object.entries(states).map(([value,label])=>({value,label:value+' · '+label}))} onChange={supply=>change({supply})} theme={theme}/>
+          <View style={s.row}><View style={s.chip}>{description(currentDraft.supply === (status?.profile?.state ?? '37') ? 'CGST + SGST' : 'IGST')}</View>{description('Reverse charge: No')}</View>
+        </>)}
+        {section(<><View style={s.compactHeader}>{sectionTitle('Products · '+currentDraft.items.length)}{action('Add another',()=>capture(),true,false,'plus')}</View>
+          {!currentDraft.items.length&&description('Add products to calculate the invoice total.')}
           {currentDraft.items.map((row, index) => <View key={index} style={s.item}>
-            <Text style={s.strong}>{row.description}</Text>
-            {description(row.quantity + ' ' + row.unit + ' · ' + row.rate + '% GST')}
+            <View style={s.row}><View style={{flex:1,gap:4}}><Text style={s.strong}>{row.description}</Text>
+              {description(row.quantity + ' ' + row.unit + ' · ₹' + row.price + ' · ' + row.rate + '% GST')}</View>
+              <Text style={s.amount}>{money(billTotals?.lines[index])}</Text></View>
             <View style={s.row}>
-              {action('Edit product ' + (index + 1), () => capture(index), true)}
-              {action('Remove ' + (index + 1), () => change({items: currentDraft.items.filter((_, i) => i !== index)}), true)}
+              {action('Edit', () => capture(index), true,false,'edit',false,'Edit product '+(index+1))}
+              {action('Remove', () => change({items: currentDraft.items.filter((_, i) => i !== index)}), true,false,undefined,false,'Remove product '+(index+1))}
             </View>
           </View>)}
-          {action('Add product', () => capture())}
         </>)}
         <View style={s.row}>
           {action('Save draft', () => void update(async () => {
@@ -515,24 +578,24 @@ function Workspace() {
             setNotice('Draft saved.');
             return null;
           }), true, busy)}
-          {action('Preview', review, false, busy || !currentDraft.items.length)}
+          {keyboardOpen&&action('Review invoice', review, false, busy || !currentDraft.items.length)}
         </View>
       </> : title('Billing Studio');
       break;
     case 'Product entry':
-      content = <>{title('Product entry')}{section(<>
+      content = <>{title(catalogEdit?(catalogEdit.id?'Edit product':'New product'):edit===undefined?'Add product':'Edit product')}{section(<>
         {field('Description of goods', item.description, description => setItem({...item, description}))}
         {field('HSN / SAC', item.hsn, hsn => setItem({...item, hsn}), {numeric: true})}
         {suggestions.map(row =>
               action(row.description + ' · ' + row.hsn, () => setItem({...row, quantity: item.quantity}), true))}
-        {action('Browse products', () => show('Products'), true)}
-        {field('Quantity', item.quantity, quantity => setItem({...item, quantity}), {numeric: true})}
-        {field('Unit', item.unit, unit => setItem({...item, unit}))}
-        {field('List price', item.list_price, list_price => setItem({...item, list_price}), {numeric: true})}
-        {field('Selling price including GST', item.price, price => setItem({...item, price}), {numeric: true})}
+        {action('Find product', () => show('Products'), true,false,'search')}
+        <View style={s.row}><View style={s.column}>{field('Quantity', item.quantity, quantity => setItem({...item, quantity}), {numeric: true})}</View>
+          <View style={s.column}>{field('Unit', item.unit, unit => setItem({...item, unit}))}</View></View>
+        {sectionTitle('GST rate')}
+        <View style={s.row}>{([5,18] as const).map(rate=>action(rate+'% GST',()=>setItem({...item,rate}),item.rate!==rate,false,undefined,true))}</View>
+        <View style={s.row}><View style={s.column}>{field('List price', item.list_price, list_price => setItem({...item, list_price}), {numeric: true})}</View>
+          <View style={s.column}>{field('Selling price incl. GST', item.price, price => setItem({...item, price}), {numeric: true})}</View></View>
         {!!item.list_price && action('Use list price as selling price', () => setItem({...item, price: item.list_price}), true)}
-        <View style={s.row}>{([5, 18] as const).map(rate =>
-          action(rate + '% GST', () => setItem({...item, rate}), item.rate !== rate))}</View>
         {catalogEdit ? <>
           {action('Save product', () => submitCatalog(item), false, busy || !status?.billing || !item.description.trim() || !item.hsn || !item.price)}
           {!!catalogEdit.id && action(catalogEdit.archived ? 'Reactivate product' : 'Archive product',
@@ -547,9 +610,13 @@ function Workspace() {
     case 'Products':
     case 'Customers': {
       const product = screen === 'Products';
-      content = <>{title(screen)}{description('Changes synchronize with the desktop')}
-        {action(product ? 'New product' : 'New customer', () => product ? editProduct() : editCustomer(), false, !status?.billing)}
+      content = <><View style={s.compactHeader}>{title(screen)}{action(product ? 'New product' : 'New customer', () => product ? editProduct() : editCustomer(), false, !status?.billing,'plus')}</View>
         {field(product ? 'Search description or HSN' : 'Search customer', search, value => {setSearch(value); setOffset(0);},{search:true})}
+        {origin!=='Billing'&&<View style={s.segmented}>{(['active','archived','all'] as const).map(filter=>
+          <Pressable key={filter} accessibilityRole="radio" accessibilityState={{checked:catalogFilter===filter}}
+            onPress={()=>{setCatalogFilter(filter);setOffset(0);}} style={[s.segment,catalogFilter===filter&&s.segmentSelected]}>
+            <Text style={[s.segmentLabel,catalogFilter===filter&&s.segmentLabelSelected]}>{filter[0].toUpperCase()+filter.slice(1)}</Text>
+          </Pressable>)}</View>}
       </>;
       break;
     }
@@ -583,48 +650,53 @@ function Workspace() {
       {description('Development invoice · not for business use')}
       {action('Finalize invoice', issue, false, busy || !status?.ready)}
       {!status?.ready && description(status?.reason ?? 'The phone authority is unavailable.')}
+      {status?.paired&&status.authorityHolder==='desktop'&&action('Switch billing to this phone',()=>void update(async()=>{
+        await allowNetwork();return pilot.handover('phone');
+      }),true,busy||!status.connected||!!status.pendingTarget)}
+      {status?.confirmDateRequired&&action('Confirm '+readableDate(status.day),()=>void update(()=>pilot.confirmStandaloneClock(status.day)),true,busy)}
       {action('Back to Billing', () => goTab('Billing'), true)}
       </>;
       break;
     case 'Invoices':
       content=<>{title('Invoice Book')}{field('Search invoices',search,value=>{setSearch(value);setOffset(0);},{search:true})}
         <View style={s.row}>
-          <Selection label="Financial year" value={String(year??'')} options={[{value:'',label:'All years'},...(page.years??[]).map(value=>({value:String(value),label:financialYear(value)}))]} onChange={value=>{setYear(value?Number(value):undefined);setMonth('');setOffset(0);}} theme={theme}/>
-          <Selection label="Month" value={month} options={[{value:'',label:'All months'},...(page.months??[]).map(value=>({value,label:monthLabel(value)}))]} onChange={value=>{setMonth(value);setOffset(0);}} theme={theme}/>
+          <Selection inline label="Financial year" value={String(year??'')} options={[{value:'',label:'All years'},...(page.years??[]).map(value=>({value:String(value),label:financialYear(value)}))]} onChange={value=>{setYear(value?Number(value):undefined);setMonth('');setOffset(0);}} theme={theme}/>
+          <Selection inline label="Month" value={month} options={[{value:'',label:'All months'},...(page.months??[]).map(value=>({value,label:monthLabel(value)}))]} onChange={value=>{setMonth(value);setOffset(0);}} theme={theme}/>
         </View></>;
       break;
     case 'Invoice':
       content=selected?<>{title('Invoice '+selected.number)}{section(<>
-        {description(readableDate(selected.date))}<Text style={s.strong}>{selected.customer||'Walk-in customer'}</Text>
-        {description('Grand total')}<Text style={s.heroValue}>{money(selected.grossPaise)}</Text>
+        {description(readableDate(selected.date))}<View style={s.row}><Text style={[s.strong,{flex:1}]}>{selected.customer||'Walk-in customer'}</Text><Text style={s.value}>{money(selected.grossPaise)}</Text></View>
         {!!ratesLabel(selected)&&description('GST '+ratesLabel(selected))}
         {description(archive(selected.id)==='cached'?'Original PDF saved on this phone.':archive(selected.id)==='ready'?'Original PDF available from desktop.':archive(selected.id)==='retry'?'Original PDF is pending. Open PDF to retry.':'Original PDF pending. Reconnect to Desktop Link.')}
       </>)}
-        {action('New invoice',newBill,false,busy,'plus')}
         {([['Open','Download'],['Share','Print']] as const).map(labels=><View key={labels[0]} style={[s.row,{alignItems:'stretch'}]}>{labels.map(value=>
           <View key={value} style={{flex:1,minWidth:130}}>{action(value+' PDF',()=>pdf(selected,value.toLowerCase()),value!=='Open',busy||!['ready','cached','retry'].includes(archive(selected.id)??'')||(archive(selected.id)==='ready'&&!status?.connected),value==='Open'?'invoices':value.toLowerCase(),true)}</View>)}</View>)}
         {pdfBusy==='download'&&<Text accessibilityLiveRegion="polite" style={s.label}>Downloading and verifying original PDF…</Text>}
-        {downloaded?.id===selected.id&&section(<>
-          <Text accessibilityLiveRegion="polite" style={s.strong}>Invoice {downloaded.number} downloaded.</Text>
-          {description(downloaded.name+' · Downloads / COUNTER')}
-          <View style={s.row}>{action('Open downloaded PDF',()=>void update(()=>pilot.downloadedPdf(false)),true,busy)}
-          {action('Share download',()=>void update(()=>pilot.downloadedPdf(true)),true,busy)}</View>
-        </>)}
+        {downloaded?.id===selected.id&&<View style={s.feedback}>
+          <View style={{flex:1,minWidth:100}}><Text accessibilityLiveRegion="polite" style={s.strong}>PDF downloaded</Text>{description(downloaded.name)}</View>
+          {action('Open',()=>void update(()=>pilot.downloadedPdf(false)),true,busy,'invoices')}
+          {action('Share',()=>void update(()=>pilot.downloadedPdf(true)),true,busy,'share')}
+        </View>}
         {section(<>{sectionTitle('Original invoice')}
           {thumbnail?<Pressable accessibilityRole="button" accessibilityLabel="Open original PDF preview" onPress={()=>pdf(selected,'open')}>
             <Image source={{uri:'data:image/png;base64,'+thumbnail.data}} resizeMode="contain" style={{width:'100%',aspectRatio:thumbnail.ratio,backgroundColor:'#FFFFFF'}}/>
             {description(thumbnail.pages>1?'First page · '+thumbnail.pages+' pages':'Tap to view original PDF')}</Pressable>:description('Original preview unavailable until the verified PDF is accessible.')}
         </>)}
-        {action('Back to Invoice Book',()=>goTab('Invoices'),true)}</>:title('Invoice Book');
+        <View style={s.row}>{action('New invoice',newBill,false,busy,'plus',true)}{action('Invoice Book',()=>goTab('Invoices'),true,false,undefined,true)}</View></>:title('Invoice Book');
       break;
     case 'Settings':
       content=<>{title('Settings')}
-        {section(<>{sectionTitle('Appearance')}<View style={s.row}>
-          {(['light','dark','system'] as const).map(mode=>action(mode[0].toUpperCase()+mode.slice(1),()=>void update(()=>pilot.appearance(mode)),status?.appearance!==mode,busy))}
+        {section(<>{sectionTitle('Appearance')}<View style={s.segmented}>
+          {(['light','dark','system'] as const).map(mode=><Pressable key={mode} accessibilityRole="radio"
+            accessibilityState={{checked:status?.appearance===mode,disabled:busy}} disabled={busy}
+            onPress={()=>void update(()=>pilot.appearance(mode))} style={[s.segment,status?.appearance===mode&&s.segmentSelected]}>
+            <Text style={[s.segmentLabel,status?.appearance===mode&&s.segmentLabelSelected]}>{mode[0].toUpperCase()+mode.slice(1)}</Text>
+          </Pressable>)}
         </View></>)}
         {section(<>{sectionTitle('Business tools')}
           {settingsRow('Business Profile','user',()=>show('Business Profile'),status?.allowStandaloneProfile&&!status?.paired?(status?.profileConfigured?'Editable · standalone profile':'Setup required'):'Read only · managed on Windows')}
-          {settingsRow('Invoice Settings','file',()=>show('Invoice Settings'),status?.numbering?.next?`Next ${status.numbering.next} · FY ${status.numbering.label}`:'Numbering & format')}
+          {settingsRow('Invoice Settings','invoices',()=>show('Invoice Settings'),status?.numbering?.next?`Next ${status.numbering.next} · FY ${status.numbering.label}`:'Numbering & format')}
           {settingsRow('Products','box',()=>show('Products'))}{settingsRow('Customers','user',()=>show('Customers'))}</>)}
         {section(<>{sectionTitle('Connection and support')}
           {settingsRow('Desktop Link','desktop',()=>show('Desktop Link'),syncLabel)}
@@ -723,14 +795,15 @@ function Workspace() {
     }
     case 'Desktop Link':
       content=<>{title('Desktop Link')}{section(<>
-        <View style={{paddingVertical:24,flexDirection:'row',alignItems:'center',justifyContent:'center',gap:24}}>
-          <Icon name="phone" size={48} color={theme.primary}/><Icon name="sync" size={32} color={theme.primary}/><Icon name="desktop" size={48} color={theme.primary}/></View>
-        <Text style={s.value}>{status?.connected?'Connected':status?.paired?'Disconnected':'Pair desktop'}</Text>{description(syncLabel)}
-        {status?.lastSync&&description('Last synchronization '+status.lastSync)}
-        {status?.paired&&description(`Active billing device: ${status.authorityLabel??'Windows'}`)}
-        {status?.paired&&description(status.ready?'Phone offline billing active':'Windows primary billing · Drafts available on phone')}
+        <View style={s.row}><Icon name="desktop" color={theme.primary} size={28}/>
+          <View style={{flex:1,gap:4}}><Text style={syncWarning?s.warning:s.sectionHeading}>{syncLabel}</Text>
+            {status?.lastSync&&description('Last synchronization '+status.lastSync)}</View>
+        </View>
+        {status?.paired&&<><View style={s.divider}/><View style={s.row}>{description('Active billing device')}<Text style={s.strong}>{status.authorityLabel??'Windows'}</Text></View>
+          {description(status.ready?'Offline billing available on this phone':'Save drafts on this phone when billing is unavailable.')}</>}
         {!!status?.reason&&description(status.reason)}
         {!!status?.conflictCount&&<Text style={s.warning}>Financial conflict detected ({status.conflictCount}). Open Diagnostics and review before issuing.</Text>}
+        {!!status?.catalogConflicts?.length&&<Text style={s.warning}>{status.catalogConflicts.length} catalog changes require review in Advanced Connection Settings.</Text>}
         {status?.paired&&action('Synchronize now',()=>void update(async()=>{await allowNetwork();return pilot.syncNow();}),false,busy,'sync')}
         {status?.paired&&status.authorityHolder==='desktop'&&action('Continue billing on Phone',()=>void update(async()=>{await allowNetwork();return pilot.handover('phone');}),true,busy||!status.connected)}
         {status?.paired&&status.authorityHolder==='phone'&&action('Return billing to Windows',()=>void update(async()=>{await allowNetwork();return pilot.handover('desktop');}),true,busy||!status.connected)}
@@ -746,26 +819,54 @@ function Workspace() {
           await allowNetwork();const result=status?.paired?await pilot.sync(manual.trim()):await pilot.pair(manual.trim());setManual('');return result;
         }),false,busy||!manual.trim())}
         {(status?.catalogConflicts ?? []).map(change => <View key={change.op} style={s.item}>
-          <Text style={s.warning}>{change.error}</Text>
+          <Text style={s.warning}>{change.resolutionPending?'Resolution awaiting synchronization':change.error}</Text>
           {action('Review ' + ((change.value as Item).description ?? (change.value as Party).name ?? 'library draft'), () => {
             void (async () => {
               try {
                 const current = change.id ? JSON.parse(await pilot.catalogRecord(change.kind, change.id)) : undefined;
-                if (change.kind === 'products') editProduct(current ?? undefined, change.value as Item);
-                else editCustomer(current ?? undefined, change.value as Party);
-              } catch {setNotice('Could not load the current library record.');}
+                if(!current?.revision)throw Error('The desktop record is unavailable. Preserve the phone change for recovery.');
+                setConflictReview({change,current});show('Catalog conflict');
+              } catch(failure){setNotice(failure instanceof Error?failure.message:'Could not load the current library record.');}
             })();
-          }, true)}
+          }, true,!!change.resolutionPending)}
         </View>)}
         {description('If issuance is locked after a restart, reconnect to the enrolled desktop to verify the latest checkpoint.')}
       </>)}</>;
       break;
+    case 'Saved drafts':
+      content=<>{title('Saved drafts')}{description('Select a saved invoice to continue billing. New invoices keep earlier drafts.')}</>;
+      break;
+    case 'Catalog conflict': {
+      const review=conflictReview;
+      const fields=review?.change.kind==='products'
+        ? ['description','hsn','quantity','unit','rate','list_price','price']
+        : ['name','gstin','mobile','address'];
+      const compare=(row:Item|Party|CatalogItem|CatalogParty,key:string)=>String((row as unknown as Record<string,unknown>)[key]??'—');
+      content=<>{title('Resolve catalog conflict')}{review&&section(<>
+        {description('Review both values before choosing which edit to retain.')}
+        <View style={s.row}><Text style={[s.strong,{flex:1}]}>Windows</Text><Text style={[s.strong,{flex:1}]}>Phone</Text></View>
+        {fields.map(key=><View key={key} style={s.item}>
+          {description(({hsn:'HSN/SAC',gstin:'GSTIN',rate:'GST rate',price:'Selling price',list_price:'List price'} as Record<string,string>)[key]??key)}
+          <View style={s.row}><Text style={[s.body,{flex:1}]}>{compare(review.current,key)}</Text><Text style={[s.body,{flex:1}]}>{compare(review.change.value,key)}</Text></View>
+        </View>)}
+        <View style={s.item}>{description('Availability')}<View style={s.row}>
+          <Text style={[s.body,{flex:1}]}>{review.current.archived?'Archived':'Active'}</Text>
+          <Text style={[s.body,{flex:1}]}>{review.change.archive===undefined?'Keep current':review.change.archive?'Archived':'Active'}</Text>
+        </View></View>
+        {(['Windows','Phone'] as const).map(choice=>action('Keep '+choice,()=>void update(async()=>{
+          await allowNetwork();
+          const raw=await pilot.resolveCatalogConflict(review.change.op,review.current.revision!,choice==='Phone');
+          popScreen();return raw;
+        }),choice==='Windows',busy||!status?.connected))}
+      </>)}</>;
+      break;
+    }
     case 'Software Updates': {
-      const appVersion = status?.appVersion || pilot?.appVersion || '0.6.2-dev';
+      const appVersion = status?.appVersion || pilot?.appVersion || '1.0.0-rc5';
       content=<>{title('Software Updates')}{section(<>
         {description('Current version')}<Text style={s.value}>{appVersion}</Text>
         {description('Last successful check: '+(pilotUpdate?.checked||'Not checked'))}
-        {configured===undefined?description('Checking local update configuration…'):!configured?description(`${editionId==='public'?'Public':'Private'} update service is not configured. Local signed updates remain available.`):field(`${editionId==='public'?'Public':'Private'} release access`,releaseAccess,setReleaseAccess,{secure:true})}
+        {configured===undefined?description('Checking local update configuration…'):!configured?description(`${editionId==='public'?'Public':'Private'} update service is not configured. Billing remains available offline.`):field(`${editionId==='public'?'Public':'Private'} release access`,releaseAccess,setReleaseAccess,{secure:true})}
         {action('Check for Updates',()=>configured?void checkUpdate(false):setNotice('The update service is not configured.'),false,updateBusy||configured===undefined)}
         {pilotUpdate&&<>{description(({current:'Up to date',available:'Update available',ready:'Ready to install',error:'Unable to check'} as Record<string,string>)[pilotUpdate.state]??pilotUpdate.state)}{description(pilotUpdate.latest)}{description(pilotUpdate.notes)}
           {pilotUpdate.bytes>0&&description(Math.round(pilotUpdate.bytes/1024)+' KB')}
@@ -782,7 +883,7 @@ function Workspace() {
       </>)}</>;
       break;
     case 'About': {
-      const appVersion = status?.appVersion || pilot?.appVersion || '0.6.2-dev';
+      const appVersion = status?.appVersion || pilot?.appVersion || '1.0.0-rc5';
       content=<>{title('About')}{section(<><Image accessible={false} source={{uri:'pilot_mark'}} style={[s.brandMark, editionId === 'public' && {tintColor: undefined}]} resizeMode="contain"/>
         <Text style={s.strong}>{brand}</Text>{description(`GST Billing Studio · ${editionLabel}`)}{description(`${appVersion} · Local-first · GST Invoice v1.2`)}{description('Every bill. Every detail.')}{description('Complex engineering. Simple billing.')}{description('Soft Precision · Development edition')}</>)}</>;
       break;
@@ -795,26 +896,41 @@ function Workspace() {
       const previous = page.rows[index - 1] as Receipt | undefined;
       return <View>{previous?.date !== invoice.date && <Text style={s.sectionHeading}>{readableDate(invoice.date)}</Text>}{receiptRow(invoice)}</View>;
     }
+    if (screen === 'Saved drafts') {
+      const saved=row as SavedDraft;
+      return <View style={s.catalogCard}><View style={{flex:1,gap:4}}>
+        <Text style={s.strong}>{saved.customer||'Walk-in customer'}</Text>
+        {description(readableDate(saved.date)+' · '+saved.itemCount+' items')}
+      </View>{action('Resume',()=>resumeBill(saved.id),true,busy)}</View>;
+    }
     if (screen === 'Products') {
       const product = row as CatalogItem;
-      return <View style={s.item}><Text style={s.strong}>{product.description} · {product.hsn}</Text>
-        {product.archived && description('Archived')}{product.pending && description('Saved on phone · awaiting synchronization')}
-        <View style={s.row}>
-          {origin==='Billing' && !product.archived && action('Use product', () => {
+      return <View style={s.catalogCard}>
+        <View style={{flex:1,gap:4}}><Text style={s.strong}>{product.description}</Text><Text style={s.amount}>₹{product.price}</Text>
+          {description('HSN '+product.hsn+' · '+product.rate+'% GST · '+product.unit)}
+          {product.archived && description('Archived')}{product.pending && description('Pending synchronization')}
+        </View>
+        <View style={{gap:6,maxWidth:'44%'}}>
+          {origin==='Billing' && !product.archived && action('Use', () => {
             setCatalogEdit(undefined); setItem({...product, quantity:item.quantity}); popScreen();
-          }, true)}
-          {action('Edit product', () => editProduct(product), true, !status?.billing || !!product.pending)}
-        </View></View>;
+          }, false,false,undefined,false,'Use '+product.description)}
+          {action('Edit', () => editProduct(product), true, !status?.billing || !!product.pending,undefined,false,'Edit '+product.description)}
+        </View>
+      </View>;
     }
     const customer = row as CatalogParty;
-    return <View style={s.item}><Text style={s.strong}>{customer.name || 'Customer'}</Text>
-      {customer.archived && description('Archived')}{customer.pending && description('Saved on phone · awaiting synchronization')}
-      <View style={s.row}>
-        {origin==='Billing' && !customer.archived && action('Use customer', () => {
+    return <View style={s.catalogCard}>
+      <View style={{flex:1,gap:4}}><Text style={s.strong}>{customer.name || 'Customer'}</Text>
+        {!!customer.mobile&&description(customer.mobile)}{!!customer.gstin&&description('GSTIN '+customer.gstin)}
+        {customer.archived && description('Archived')}{customer.pending && description('Pending synchronization')}
+      </View>
+      <View style={{gap:6,maxWidth:'44%'}}>
+        {origin==='Billing' && !customer.archived && action('Use', () => {
           change({party:{name:customer.name,address:customer.address,gstin:customer.gstin,mobile:customer.mobile}}); goTab('Billing');
-        }, true)}
-        {action('Edit customer', () => editCustomer(customer), true, !status?.billing || !!customer.pending)}
-      </View></View>;
+        }, false,false,undefined,false,'Use '+(customer.name||'customer'))}
+        {action('Edit', () => editCustomer(customer), true, !status?.billing || !!customer.pending,undefined,false,'Edit '+(customer.name||'customer'))}
+      </View>
+    </View>;
   };
   const pager = <View style={s.row}>
     {action('Previous', () => setOffset(Math.max(0, offset-25)), true, offset===0 || pageLoading)}
@@ -823,9 +939,9 @@ function Workspace() {
   </View>;
 
   const destination=activeDestination(screen,origin);
-  const compactNavigation=insets.bottom>=24;
-  const bottomGap=compactNavigation?2:8;
-  const bodyStyle=[s.screen,{paddingBottom:keyboardOpen?24:navHeight+insets.bottom+bottomGap+12}];
+  const bottomGap=8;
+  const showSummary=screen==='Billing'&&!!currentDraft&&!keyboardOpen;
+  const bodyStyle=[s.screen,{paddingBottom:bottomClearance(keyboardOpen,insets.bottom,navHeight,showSummary?summaryHeight:0)}];
   const nested=!tabs.includes(screen as Tab);
   const canRefresh=!keyboardOpen&&['Home','Invoices','Products','Customers','Settings','Desktop Link'].includes(screen);
   const refreshControl=canRefresh?<RefreshControl refreshing={refreshing} onRefresh={()=>void refreshAll()} colors={[theme.primary]} progressBackgroundColor={theme.surface}/>:undefined;
@@ -838,18 +954,22 @@ function Workspace() {
   return <SafeAreaView style={s.safe} edges={['top','left','right']}>
     <StatusBar barStyle={dark?'light-content':'dark-content'}/>
     {nested&&<Pressable accessibilityRole="button" accessibilityLabel="Back" onPress={goBack} style={{height:48,width:64,paddingLeft:16,justifyContent:'center'}}><Icon name="back" color={theme.primary}/></Pressable>}
-    <KeyboardAvoidingView style={{flex:1}} behavior={Platform.OS==='ios'?'padding':undefined}>
+    {!!notice&&<View style={{paddingHorizontal:16,paddingVertical:5,flexDirection:'row',alignItems:'center',gap:8,backgroundColor:theme.surface}}><Text accessibilityLiveRegion="polite" style={[s.label,{flex:1}]}>{notice}</Text><Pressable accessibilityRole="button" accessibilityLabel="Dismiss message" onPress={()=>setNotice('')} style={{width:48,height:48,justifyContent:'center',alignItems:'center'}}><Icon name="close" color={theme.primary} size={20}/></Pressable></View>}
+    <Animated.View style={{flex:1,opacity:transition}}><KeyboardAvoidingView style={{flex:1}} behavior={Platform.OS==='ios'?'padding':undefined}>
       {paged?<FlatList key={screen} data={page.rows} keyExtractor={row=>row.id} renderItem={({item:row,index})=>renderLibraryRow(row,index)}
-        contentContainerStyle={bodyStyle} refreshControl={refreshControl} keyboardShouldPersistTaps="handled" ListHeaderComponent={<View style={{gap:16}}>{content}</View>}
+        contentContainerStyle={bodyStyle} refreshControl={refreshControl} keyboardShouldPersistTaps="handled" ListHeaderComponent={<View style={{gap:12}}>{content}</View>}
         ListEmptyComponent={description(pageLoading?'Loading…':pageError?'Could not load records. Reopen this screen to retry.':'No matching records.')}
-        ListFooterComponent={<View style={{gap:16}}>{pager}{!!notice&&<Text style={s.warning} accessibilityLiveRegion="polite">{notice}</Text>}</View>}
+        ListFooterComponent={<View style={{gap:10}}>{pager}</View>}
         initialNumToRender={8} windowSize={5}/>
-      :<ScrollView contentContainerStyle={bodyStyle} refreshControl={refreshControl} keyboardShouldPersistTaps="handled">{content}{!!notice&&<Text style={s.warning} accessibilityLiveRegion="polite">{notice}</Text>}</ScrollView>}
-    </KeyboardAvoidingView>
-    {insets.bottom>0&&<View pointerEvents="none" style={{position:'absolute',left:0,right:0,bottom:0,height:insets.bottom,backgroundColor:theme.canvas}}/>}
-    {!keyboardOpen&&<View style={[s.navigation,compactNavigation&&{padding:3},{bottom:insets.bottom+bottomGap}]} accessibilityRole="tablist" onLayout={e=>setNavHeight(e.nativeEvent.layout.height)}>
-      {tabs.map(tab=><Pressable key={tab} accessibilityRole="tab" accessibilityState={{selected:destination===tab}} onPress={()=>goTab(tab)} style={[s.navButton,compactNavigation&&{minHeight:48,paddingVertical:3,gap:2},destination===tab&&s.navActive]}>
-        <Icon name={tab.toLowerCase()} color={theme.primary}/><Text style={[s.navLabel,destination===tab&&s.navSelected]}>{tab}</Text></Pressable>)}
+      :<ScrollView contentContainerStyle={bodyStyle} refreshControl={refreshControl} keyboardShouldPersistTaps="handled">{content}</ScrollView>}
+    </KeyboardAvoidingView></Animated.View>
+    {showSummary&&<View style={[s.summary,{bottom:insets.bottom+bottomGap+navHeight+6}]} onLayout={e=>setSummaryHeight(e.nativeEvent.layout.height)}>
+      <View style={{flex:1,minWidth:104,gap:2}}>{description('Grand total · '+currentDraft!.items.length+(currentDraft!.items.length===1?' item':' items'))}<Text style={s.amount}>{currentDraft!.items.length?money(billTotals?.totals.gross):money(0)}</Text></View>
+      {action('Review invoice',review,false,busy||!currentDraft!.items.length,undefined)}
+    </View>}
+    {!keyboardOpen&&<View style={[s.navigation,{bottom:insets.bottom+bottomGap}]} accessibilityRole="tablist" onLayout={e=>setNavHeight(e.nativeEvent.layout.height)}>
+      {tabs.map(tab=><Pressable key={tab} accessibilityRole="tab" accessibilityState={{selected:destination===tab}} onPress={()=>goTab(tab)} style={({pressed})=>[s.navButton,destination===tab&&s.navActive,pressed&&{opacity:.75}]}>
+        <Icon name={tab.toLowerCase()} color={destination===tab?theme.onPrimary:theme.primary} size={22}/><Text style={[s.navLabel,destination===tab&&s.navSelected]}>{tab}</Text></Pressable>)}
     </View>}
   </SafeAreaView>;
 }

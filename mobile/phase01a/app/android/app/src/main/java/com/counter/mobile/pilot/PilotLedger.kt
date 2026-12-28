@@ -226,11 +226,61 @@ internal class PilotLedger(
 
     fun freshBill() = saveBill(newBill().toString())
 
+    fun resumeBill(id: String) = write { db ->
+        require(UUID.fromString(id).toString() == id) { "Invalid draft ID." }
+        check(!db.rawQuery("SELECT 1 FROM invoices WHERE id=?", arrayOf(id)).use { it.moveToFirst() }) {
+            "This draft was already finalized."
+        }
+        val raw = checkNotNull(saved(db, "draft:$id")) { "The saved draft is unavailable." }
+        writeValue(db, "draft", raw)
+    }
+
+    private val meaningfulDraft = """key LIKE 'draft:%' AND
+        (json_array_length(json_extract(value,'$.items')) > 0 OR
+        EXISTS (SELECT 1 FROM json_each(json_extract(mobile_billing.value,'$.party')) WHERE trim(coalesce(value,'')) <> '')) AND
+        NOT EXISTS (SELECT 1 FROM invoices WHERE id=json_extract(mobile_billing.value,'$.id'))"""
+
+    private fun draftPage(db: SQLiteDatabase, offset: Int): JSONObject {
+        val rows = JSONArray()
+        db.rawQuery("SELECT value FROM mobile_billing WHERE $meaningfulDraft ORDER BY rowid DESC LIMIT 26 OFFSET ?",
+            arrayOf(offset.toString())).use {
+            while (it.moveToNext()) {
+                val draft = JSONObject(it.getString(0))
+                rows.put(JSONObject().put("id", draft.getString("id")).put("date", draft.getString("date"))
+                    .put("customer", draft.optJSONObject("party")?.optString("name") ?: "")
+                    .put("itemCount", draft.optJSONArray("items")?.length() ?: 0))
+            }
+        }
+        val more = rows.length() > 25
+        if (more) rows.remove(25)
+        return JSONObject().put("rows", rows).put("more", more)
+    }
+
     fun queueCatalog(kind: String, raw: String, target: String?, revision: String?, archive: Boolean? = null) = write { db ->
         require(kind in setOf("products", "customers") && raw.length <= 3000) { "Invalid catalog change." }
         check(saved(db, "billing") == "2") { "Pair with the Phase 02 desktop before editing the library." }
         val values = JSONObject(raw)
         val id = UUID.randomUUID().toString()
+        val local = state(db)
+        if (local != null && standaloneAuthority(db, local)) {
+            validateFence(db, local)
+            val current = target?.let {
+                db.rawQuery("SELECT body FROM mobile_catalog WHERE kind=? AND id=? AND pending=0",
+                    arrayOf(kind, it)).use { row -> if (row.moveToFirst()) JSONObject(row.getString(0)) else null }
+            }
+            check(target == null || current != null && current.optString("revision") == revision) {
+                "The catalog record changed. Review the latest version."
+            }
+            val entry = if (archive != null) {
+                checkNotNull(current).put("archived", archive)
+            } else {
+                val checked = if (kind == "products") BillRules.catalogProduct(values) else BillRules.catalogCustomer(values)
+                checked.put("archived", current?.optBoolean("archived") ?: false)
+            }
+            entry.put("id", target ?: id).put("revision", id).put("pending", false)
+            putCatalog(db, kind, entry)
+            return@write
+        }
         val change = JSONObject().put("op", id).put("kind", kind).put("value", values)
         if (target != null) change.put("id", target).put("revision", revision)
         if (archive != null) change.put("archive", archive)
@@ -279,7 +329,9 @@ internal class PilotLedger(
         if (existing != null) {
             if (!existing.enrollment.ready && existing.enrollment.endpoint.pin.isEmpty()) {
                 val (cursor, _) = validateFence(db, existing)
-                check(cursor == 0L && saved(db, "standalone-mode") == "1") {
+                val localCatalog = db.rawQuery("SELECT 1 FROM mobile_catalog WHERE pending=0 LIMIT 1", null)
+                    .use { it.moveToFirst() }
+                check(cursor == 0L && !localCatalog && saved(db, "standalone-mode") == "1") {
                     "This phone already has standalone billing history. Preserve it and arrange explicit reconciliation before pairing."
                 }
                 db.execSQL("UPDATE authority SET host=?,port=?,pin=? WHERE id=1",
@@ -328,8 +380,8 @@ internal class PilotLedger(
             check(!existing.enrollment.ready && existing.enrollment.endpoint.pin.isEmpty()) {
                 "This phone is already linked with Desktop Link."
             }
-            writeValue(db, "standalone-mode", "1")
-            writeValue(db, "billing", "2")
+            validateFence(db, existing)
+            check(standaloneAuthority(db, existing)) { "The standalone authority requires explicit recovery." }
             return@write
         }
         val clock = readClock()
@@ -583,7 +635,7 @@ internal class PilotLedger(
         }
         try {
             val clock = readClock()
-            requireRunningClock(local, clock)
+            requireRunningClock(db, local, clock)
             val day = clock.day()
             if (saved(db, "billing") == "2") {
                 if (auth.holder == "phone") {
@@ -785,11 +837,20 @@ internal class PilotLedger(
                     val pending = JSONObject(change)
                     if (!pending.has("id")) db.execSQL("DELETE FROM mobile_catalog WHERE kind=? AND id=? AND pending=1",
                         arrayOf(pending.getString("kind"), op))
+                    val resolution = saved(db, "catalog-resolution:" + op)
                     if (!result.optBoolean("saved")) {
-                        writeValue(db, "catalog-conflict:" + op,
+                        if (resolution == null) writeValue(db, "catalog-conflict:" + op,
                             JSONObject(change).put("error", result.getString("error")).toString())
+                        else {
+                            val original = JSONObject(checkNotNull(saved(db, "catalog-conflict:" + resolution)))
+                            original.put("error", result.getString("error")).remove("resolutionPending")
+                            writeValue(db, "catalog-conflict:" + resolution, original.toString())
+                        }
+                    } else if (resolution != null) {
+                        db.execSQL("DELETE FROM mobile_billing WHERE key=?", arrayOf("catalog-conflict:" + resolution))
                     }
-                    db.execSQL("DELETE FROM mobile_billing WHERE key=?", arrayOf("catalog-queue:" + op))
+                    db.execSQL("DELETE FROM mobile_billing WHERE key IN (?,?)",
+                        arrayOf("catalog-queue:" + op, "catalog-resolution:" + op))
                 }
             }
         }
@@ -952,7 +1013,7 @@ internal class PilotLedger(
         }
         check(!hasConflicts(db)) { "Conflicting financial history requires review before issuing." }
         val clock = readClock()
-        requireRunningClock(local, clock)
+        requireRunningClock(db, local, clock)
         val day = clock.day()
         check(day.year in 2000..2099 && (requested == null || requested == day.toString())) {
             "Use the current Asia/Kolkata business date."
@@ -1052,6 +1113,8 @@ internal class PilotLedger(
         db.rawQuery("SELECT value FROM mobile_billing WHERE key LIKE 'catalog-conflict:%' ORDER BY rowid DESC LIMIT 50", null)
             .use { rows -> while (rows.moveToNext()) conflicts.put(JSONObject(rows.getString(0))) }
         status.put("catalogConflicts", conflicts)
+        status.put("savedDraftCount", db.rawQuery("SELECT count(*) FROM mobile_billing WHERE $meaningfulDraft", null)
+            .use { it.moveToFirst(); it.getInt(0) })
         status.put("catalogPending", db.rawQuery("SELECT count(*) FROM mobile_billing WHERE key LIKE 'catalog-queue:%'", null)
             .use { it.moveToFirst(); it.getInt(0) })
         db.rawQuery("""SELECT count(*),coalesce(sum(CAST(json_extract(record,'$.grossPaise') AS INTEGER)),0)
@@ -1081,7 +1144,9 @@ internal class PilotLedger(
         status.put("numbering", numSummary)
         val auth = if (local != null) authorityState(db) else null
         val conflictCount = db.rawQuery("SELECT COUNT(*) FROM mobile_conflicts", null).use { if (it.moveToFirst()) it.getInt(0) else 0 }
-        val isStandalone = BuildConfig.ALLOW_STANDALONE_PROFILE && local != null && !local.enrollment.ready && local.enrollment.endpoint.pin.isEmpty()
+        val isStandalone = local != null && standaloneAuthority(db, local)
+        status.put("confirmDateRequired", isStandalone && local != null && local.reading.boot >= 0 &&
+            clock.boot > local.reading.boot && clock.utc >= local.reading.utc)
         val profileConfigured = BuildConfig.EDITION_ID != "public" || saved(db, "business-profile") != null
         status.put("edition", BuildConfig.EDITION_ID)
             .put("standalone", isStandalone)
@@ -1098,7 +1163,7 @@ internal class PilotLedger(
         var cursor = 0L
         try {
             cursor = validateFence(db, local).first
-            requireRunningClock(local, clock)
+            requireRunningClock(db, local, clock)
             val nextOrd = next(db, local, year)
             val nextFormatted = formatInvoiceNumber(nextOrd, numCfg)
             numSummary.put("next", nextFormatted).put("nextOrdinal", nextOrd)
@@ -1154,6 +1219,35 @@ internal class PilotLedger(
         return rows
     }
 
+    fun resolveCatalogConflict(op: String, revision: String, keepPhone: Boolean) = write { db ->
+        require(UUID.fromString(op).toString() == op)
+        check(state(db)?.enrollment?.ready == true) { "Connect to the enrolled desktop." }
+        val conflict = JSONObject(checkNotNull(saved(db, "catalog-conflict:$op")))
+        check(!conflict.optBoolean("resolutionPending")) { "A resolution is already awaiting synchronization." }
+        val kind = conflict.getString("kind")
+        val id = conflict.getString("id")
+        val current = db.rawQuery("SELECT body FROM mobile_catalog WHERE kind=? AND id=? AND pending=0",
+            arrayOf(kind, id)).use { if (it.moveToFirst()) JSONObject(it.getString(0)) else null }
+        check(current != null && current.optString("revision") == revision) {
+            "The desktop record changed again. Review the latest values."
+        }
+        // Retain the original decision and payload for local recovery/audit.
+        writeValue(db, "catalog-resolved:$op", JSONObject(conflict.toString())
+            .put("choice", if (keepPhone) "phone" else "desktop").put("reviewedRevision", revision).toString())
+        if (!keepPhone) {
+            db.execSQL("DELETE FROM mobile_billing WHERE key=?", arrayOf("catalog-conflict:$op"))
+            return@write
+        }
+        val replacement = UUID.randomUUID().toString()
+        val change = JSONObject(conflict.toString())
+        change.remove("error")
+        change.remove("resolutionPending")
+        change.put("op", replacement).put("revision", revision)
+        writeValue(db, "catalog-resolution:$replacement", op)
+        writeValue(db, "catalog-queue:$replacement", change.toString())
+        writeValue(db, "catalog-conflict:$op", conflict.put("resolutionPending", true).toString())
+    }
+
     fun catalogRecord(kind: String, id: String): String {
         require(kind in setOf("products","customers"))
         return readableDatabase.rawQuery("SELECT body FROM mobile_catalog WHERE kind=? AND id=? AND pending=0",
@@ -1165,6 +1259,7 @@ internal class PilotLedger(
         val db = readableDatabase
         val search = query.trim().lowercase(java.util.Locale.ROOT)
         val limit = 25
+        if (kind == "drafts") return draftPage(db, offset)
         if (kind == "invoices") {
             val clauses = mutableListOf("json_extract(record,'$.billing')=2")
             val args = mutableListOf<String>()
@@ -1194,7 +1289,12 @@ internal class PilotLedger(
         }
         require(kind in setOf("products","customers"))
         val rows = JSONArray()
-        db.rawQuery("SELECT body FROM mobile_catalog WHERE kind=? AND instr(search,?)>0 ORDER BY sort,id LIMIT ? OFFSET ?",
+        val filter = when (month) {
+            "archived" -> " AND coalesce(json_extract(body,'$.archived'),0)=1"
+            "all" -> ""
+            else -> " AND coalesce(json_extract(body,'$.archived'),0)=0"
+        }
+        db.rawQuery("SELECT body FROM mobile_catalog WHERE kind=? AND instr(search,?)>0$filter ORDER BY sort,id LIMIT ? OFFSET ?",
             arrayOf(kind,search,(limit+1).toString(),offset.toString())).use {
             while (it.moveToNext()) rows.put(JSONObject(it.getString(0)))
         }
@@ -1212,14 +1312,45 @@ internal class PilotLedger(
         return clock
     }
 
-    private fun requireRunningClock(local: State, current: Reading) {
-        check(local.enrollment.ready) { "Finish enrollment with the authorized desktop." }
+    private fun standaloneAuthority(db: SQLiteDatabase, local: State): Boolean {
+        if (!BuildConfig.ALLOW_STANDALONE_PROFILE || local.enrollment.ready ||
+            local.enrollment.endpoint.pin.isNotEmpty() || saved(db, "standalone-mode") != "1") return false
+        val authority = authorityState(db)
+        return authority.holder == "phone" && authority.grantId == "android-standalone" &&
+            authority.pendingTarget.isEmpty()
+    }
+
+    fun confirmStandaloneClock(expectedDate: String) = write { db ->
+        val local = requireState(db)
+        check(standaloneAuthority(db, local)) { "Only standalone billing can confirm its local date." }
+        validateFence(db, local)
+        check(!hasConflicts(db)) { "Preserve conflicting financial records for recovery." }
+        val current = readClock()
         val prior = local.reading
-        check(prior.boot >= 0 && prior.boot == current.boot) { "Reconnect to the trusted desktop after restarting the phone." }
+        check(prior.boot >= 0 && current.boot > prior.boot && current.utc >= prior.utc &&
+            current.day().toString() == expectedDate && current.day().year in 2000..2099) {
+            "The device date or restart checkpoint could not be verified."
+        }
+        val latest = db.rawQuery("SELECT day FROM invoices ORDER BY cursor DESC LIMIT 1", null)
+            .use { if (it.moveToFirst()) it.getString(0) else null }
+        check(latest == null || expectedDate >= latest) { "The date precedes the latest committed invoice." }
+        db.execSQL("UPDATE authority SET utc=?,uptime=?,boot=? WHERE id=1",
+            arrayOf<Any>(current.utc, current.uptime, current.boot))
+    }
+
+    private fun requireRunningClock(db: SQLiteDatabase, local: State, current: Reading) {
+        val standalone = standaloneAuthority(db, local)
+        check(local.enrollment.ready || standalone) { "Finish enrollment with the authorized desktop." }
+        val prior = local.reading
+        check(prior.boot >= 0 && prior.boot == current.boot) {
+            if (standalone) "Confirm the current business date after restarting the phone."
+            else "Reconnect to the trusted desktop after restarting the phone."
+        }
         val elapsed = current.uptime - prior.uptime
         val wall = current.utc - prior.utc
         check(elapsed >= 0 && wall >= 0 && abs(wall - elapsed) <= 2_000) {
-            "The phone clock changed. Reconnect to the trusted desktop before issuing."
+            if (standalone) "The phone clock changed. Preserve the ledger and verify the device date."
+            else "The phone clock changed. Reconnect to the trusted desktop before issuing."
         }
     }
 

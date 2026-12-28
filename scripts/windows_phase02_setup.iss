@@ -8,7 +8,7 @@
   #define EditionName "COUNTER Mobile Private"
 #endif
 #ifndef EditionVersion
-  #define EditionVersion "0.6.2-dev"
+  #define EditionVersion "1.0.0-rc5"
 #endif
 #ifndef EditionMutex
   #define EditionMutex "COUNTER-037-Private"
@@ -24,6 +24,7 @@
 AppId={{78AAB6A0-CF3D-472B-AB11-006A92C03703}
 AppName={#EditionName} - COUNTER Mobile
 AppVersion={#EditionVersion}
+VersionInfoVersion=1.0.0.5
 AppPublisher=COUNTER Mobile
 DefaultDirName={#DefaultInstallDir}
 DefaultGroupName=COUNTER Mobile Phase02 Pilot

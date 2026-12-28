@@ -2,6 +2,7 @@ import React, {useEffect, useRef, useState} from 'react';
 import {Animated, Image, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
   useWindowDimensions, type ImageSourcePropType, type KeyboardTypeOptions} from 'react-native';
 import {type Theme, mobileStyles} from './precision';
+import {useSafeAreaInsets} from 'react-native-safe-area-context';
 
 const artwork: Record<string, ImageSourcePropType> = {
   home: require('./icons/home.png'),
@@ -45,20 +46,20 @@ export function OutlinedField({label,value,onChange,theme,numeric,multiline,secu
   },[floating,lift,reduce]);
   const color=invalid?theme.warning:theme.primary;
   const left=search?44:12;
-  return <View style={{marginTop:Math.max(8,labelHeight/2),backgroundColor:theme.surface,borderColor:invalid?theme.warning:focused?theme.primary:theme.outline,
-    borderWidth:focused||invalid?2:1,borderRadius:8,flexDirection:'row',alignItems:multiline?'flex-start':'center',minHeight:56}}>
+  return <View style={{marginTop:Math.max(5,labelHeight/2),backgroundColor:theme.surface,borderColor:invalid?theme.warning:focused?theme.primary:theme.outline,
+    borderWidth:focused||invalid?2:1,borderRadius:8,flexDirection:'row',alignItems:multiline?'flex-start':'center',minHeight:48}}>
     {search && <View style={{paddingLeft:12}}><Icon name="search" color={theme.primary}/></View>}
     <TextInput accessibilityLabel={label} accessibilityState={{disabled:!!readOnly}} editable={!readOnly}
       value={value} onChangeText={onChange} onFocus={()=>setFocused(true)} onBlur={()=>setFocused(false)}
       multiline={multiline} secureTextEntry={secure} keyboardType={keyboardType ?? (numeric?'decimal-pad':'default')}
       autoCorrect={!numeric&&!secure&&!search&&keyboardType!=='phone-pad'} selectionColor={theme.primary}
-      style={{flex:1,minHeight:Math.max(54,34+20*fontScale),paddingHorizontal:12,paddingVertical:14,
-        fontSize:16,color:theme.primary, textAlignVertical:multiline?'top':'center'}} />
+      style={{flex:1,minHeight:Math.max(multiline?64:48,24+20*fontScale),paddingHorizontal:10,paddingVertical:10,
+        fontFamily:'google-sans-flex-400',fontSize:15,color:theme.primary, textAlignVertical:multiline?'top':'center'}} />
     <Animated.View pointerEvents="none" accessible={false} onLayout={e=>setLabelHeight(e.nativeEvent.layout.height)}
       style={{position:'absolute',left, maxWidth:search?'69%':'90%', paddingHorizontal:4,backgroundColor:theme.surface,
-        top:lift.interpolate({inputRange:[0,1],outputRange:[16,-labelHeight/2]})}}>
+        top:lift.interpolate({inputRange:[0,1],outputRange:[12,-labelHeight/2]})}}>
       <Animated.Text accessible={false} style={{color,fontFamily:'google-sans-flex-500',
-        fontSize:lift.interpolate({inputRange:[0,1],outputRange:[16,13]})}}>{label}</Animated.Text>
+        fontSize:lift.interpolate({inputRange:[0,1],outputRange:[15,12]})}}>{label}</Animated.Text>
     </Animated.View>
     {search && value!=='' && <Pressable accessibilityRole="button" accessibilityLabel={'Clear '+label.toLowerCase()}
       onPress={()=>onChange('')} style={{width:48,height:48,alignItems:'center',justifyContent:'center'}}>
@@ -67,23 +68,24 @@ export function OutlinedField({label,value,onChange,theme,numeric,multiline,secu
 }
 
 export type Choice = {value:string;label:string};
-export function Selection({label,value,options,onChange,theme}: {
-  label:string;value:string;options:Choice[];onChange:(value:string)=>void;theme:Theme;
+export function Selection({label,value,options,onChange,theme,inline=false}: {
+  label:string;value:string;options:Choice[];onChange:(value:string)=>void;theme:Theme;inline?:boolean;
 }) {
   const [open,setOpen]=useState(false);
+  const insets=useSafeAreaInsets();
   const s=mobileStyles(theme);
-  return <View style={s.pill}>
+  return <View style={[s.pill,inline&&{flexGrow:1,flexBasis:120}]}>
     <Pressable accessibilityRole="button" accessibilityLabel={label+', '+(options.find(x=>x.value===value)?.label ?? value)}
-      accessibilityState={{expanded:open}} onPress={()=>setOpen(true)} style={{minHeight:48,flexDirection:'row',alignItems:'center',gap:8}}>
+      accessibilityState={{expanded:open}} onPress={()=>setOpen(true)} style={{minHeight:48,flexDirection:'row',alignItems:'center',gap:6}}>
       <View style={{flex:1,gap:4}}><Text style={s.label}>{label}</Text>
         <Text style={s.strong}>{options.find(x=>x.value===value)?.label ?? value}</Text></View>
       <Icon name="down" color={theme.primary}/>
     </Pressable>
-    <Modal visible={open} transparent animationType="none" onRequestClose={()=>setOpen(false)}>
+    <Modal visible={open} transparent statusBarTranslucent navigationBarTranslucent animationType="none" onRequestClose={()=>setOpen(false)}>
       <View style={{flex:1,justifyContent:'flex-end',backgroundColor:'#00000080'}}>
         <Pressable style={StyleSheet.absoluteFill} accessible={false} onPress={()=>setOpen(false)}/>
         <View accessibilityViewIsModal style={{backgroundColor:theme.surface,borderTopLeftRadius:24,borderTopRightRadius:24,
-          maxHeight:'80%',padding:16,paddingBottom:32,gap:8}}>
+          maxHeight:'85%',padding:16,paddingBottom:Math.max(12,insets.bottom+8),gap:8}}>
           <View style={s.row}><Text style={s.heading}>{label}</Text>
             <Pressable accessibilityRole="button" accessibilityLabel="Close selection" onPress={()=>setOpen(false)}
               style={{width:48,height:48,justifyContent:'center',alignItems:'center'}}><Icon name="close" color={theme.primary}/></Pressable></View>

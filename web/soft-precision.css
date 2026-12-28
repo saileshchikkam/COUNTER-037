@@ -19,7 +19,12 @@
   --ui-body: calc(15px + var(--ui-step));
   --ui-help: calc(13px + var(--ui-step));
   --field-height: 48px;
-  --section-gap: 12px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --section-gap: var(--space-3);
   --md-outlined-text-field-input-text-size: var(--ui-body);
   --md-outlined-text-field-label-text-size: var(--ui-body);
   --md-outlined-select-text-field-input-text-size: var(--ui-body);
@@ -109,12 +114,12 @@ html, .utility-page, .editor-pane, .paper-viewport, .table-scroll, .book-records
 .settings-panel > section > md-filled-button { justify-self: start; }
 
 /* Reusable Soft Precision Settings primitives */
-.sp-page { display: grid; gap: 16px; align-content: start; min-width: 0; }
+.sp-page { display: grid; gap: var(--space-4); align-content: start; min-width: 0; }
 .sp-page-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 4px; }
 .sp-page-header h2 { margin: 0; font-size: calc(22px + var(--ui-step)); font-weight: 600; }
-.sp-card { display: grid; gap: 14px; min-width: 0; padding: 20px 24px; background: var(--md-sys-color-surface-container-lowest); border: 1px solid var(--md-sys-color-outline-variant); border-radius: var(--panel-corner); }
+.sp-card { display: grid; gap: var(--space-3); min-width: 0; padding: var(--space-4) var(--space-5); background: var(--md-sys-color-surface-container-lowest); border: 1px solid var(--md-sys-color-outline-variant); border-radius: var(--panel-corner); }
 .sp-card > h3 { font-size: calc(16px + var(--ui-step)); font-weight: 600; }
-.sp-card-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.sp-card-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
 .sp-card-header > div { display: grid; gap: 4px; min-width: 0; }
 .sp-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .sp-vault-card { align-content: space-between; min-height: 148px; }
@@ -216,8 +221,10 @@ kbd { font: inherit; border: 1px solid var(--md-sys-color-outline-variant); bord
 }
 .manual-code { overflow-wrap:anywhere; text-align:start; }
 .linked-danger { border-top:1px solid var(--md-sys-color-outline-variant); padding-top:12px; }
-.linked-date-review { display:grid; gap:8px; padding:12px; border:1px solid var(--md-sys-color-outline); border-radius:8px; }
-.linked-date-review md-outlined-button { justify-self:start; }
+.invoice-date-field { display:grid; gap:4px; min-width:0; align-self:start; }
+.linked-date-review { display:grid; gap:4px; color:var(--md-sys-color-on-surface-variant); }
+.linked-date-review button { justify-self:start; min-height:32px; padding:0 8px; color:var(--md-sys-color-primary);
+  background:transparent; border:1px solid var(--md-sys-color-outline); border-radius:6px; cursor:pointer; }
 
 /* Phase 05G: shared canvas, current navigation and primary billing action. */
 :root:not([data-theme='dark']) { --md-sys-color-surface: var(--canvas); --md-sys-color-background: var(--canvas); }
@@ -246,3 +253,15 @@ kbd { font: inherit; border: 1px solid var(--md-sys-color-outline-variant); bord
 .notice-body button:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
 
 .environment-label { display: block; color: var(--md-sys-color-on-surface-variant); font-size: 11px; }
+
+/* Phase 06: common surface density and viewport-safe controls. */
+.app-header { min-height: 56px; }
+.book-records-wrap td, .table-scroll td { vertical-align: middle; }
+.sp-card p, .sp-card dd, .catalog-description { overflow-wrap: anywhere; }
+@media (max-width: 1366px), (max-height: 768px) {
+  .studio { --outer-x: 16px; }
+  .app-header { gap: var(--space-2); }
+  .sp-card { padding: var(--space-4); }
+  .settings-layout { gap: var(--space-4); }
+  .editor-content { padding: var(--space-3); padding-bottom: var(--space-5); }
+}
