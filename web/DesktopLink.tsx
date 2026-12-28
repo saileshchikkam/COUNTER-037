@@ -52,13 +52,14 @@ export function DesktopLinkSettings({ edition }: { edition?: EditionInfo }) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+  const [pollError,setPollError] = useState('');
   const [now, setNow] = useState(Date.now());
 
   useEffect(() => {
     let active = true;
     const refresh = () => void api<Link>('link-status').then(result => {
-      if (active) setLink(result);
-    }).catch(failure => { if (active) setError(errorMessage(failure)); });
+      if (active) { setLink(result); setPollError(''); }
+    }).catch(failure => { if (active) setPollError(errorMessage(failure)); });
     refresh();
     const timer = window.setInterval(() => { refresh(); setNow(Date.now()); }, 1000);
     return () => { active = false; window.clearInterval(timer); };
@@ -103,12 +104,12 @@ export function DesktopLinkSettings({ edition }: { edition?: EditionInfo }) {
       <div className="sp-card">
         <div className="sp-card-header">
           <h3>Connection overview</h3>
-          <span className="quiet-text">Active billing device · {link.authority ?? 'Windows'}{link.legacyMode ? ' (sync once to upgrade)' : ''}</span>
         </div>
         <dl className="sp-kv-grid">
           <div><dt>Primary system</dt><dd>{edition?.name ?? 'COUNTER-037'} · Windows</dd></div>
           <div><dt>Trusted companion</dt><dd>{link.device ? 'Android phone' : 'Not paired'}</dd></div>
           <div><dt>Active billing device</dt><dd>{link.authorityHolder === 'phone' ? 'Phone (Shop companion)' : 'Windows (Primary)'}</dd></div>
+          <div><dt>Synchronization</dt><dd>{link.conflictCount ? 'Financial conflict requires review' : link.sealError ? 'Recovery review required' : link.outboundPending || link.pendingImports || link.pendingDocuments || link.pendingToday ? 'Changes pending' : link.status === 'connected' ? 'Synchronized' : 'Saved locally'}</dd></div>
           <div><dt>Last synchronized</dt><dd>{link.lastSync ? new Date(link.lastSync).toLocaleString() : 'Never'}</dd></div>
           <div>
             <dt>{numbering?.currentNext ? 'Next invoice number' : numbering?.lastKnown ? 'Last known invoice' : 'Next invoice'}</dt>
@@ -192,7 +193,7 @@ export function DesktopLinkSettings({ edition }: { edition?: EditionInfo }) {
     </>}
 
     {notice && <p role="status" className="sp-notice">{notice}</p>}
-    {(error || link?.error) && <p role="alert" className="field-error">{error || link?.error}</p>}
+    {(error || pollError || link?.error) && <p role="alert" className="field-error">{error || pollError || link?.error}</p>}
 
     {confirm && <Dialog title="Revoke device access?" close={() => setConfirm(false)} actions={<>
       <Button kind="text" onClick={() => setConfirm(false)}>Cancel</Button>

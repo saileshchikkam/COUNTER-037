@@ -22,20 +22,36 @@ export const currency = (paise: string | number | null | undefined) => {
 export const gstRates = (items: readonly {rate:number}[] = []) => [...new Set(items.map(item=>item.rate))].sort((a,b)=>a-b).map(rate=>rate+'%').join(', ');
 export const bottomClearance = (keyboardOpen:boolean, inset:number, navHeight:number, summaryHeight:number) =>
   keyboardOpen ? 16 : Math.max(0,inset)+8+Math.max(0,navHeight)+(summaryHeight>0?summaryHeight+6:0)+12;
-export const synchronizationLabel = (state: {
+export type ConnectionStatus = {
   paired?:boolean; connected?:boolean; standalone?:boolean; setupRequired?:boolean;
   pending?:number; catalogPending?:number; libraryPending?:boolean; conflictCount?:number;
-  catalogConflicts?:readonly unknown[]; reason?:string;
-} | undefined, refreshing:boolean) => {
-  if (state?.conflictCount || state?.catalogConflicts?.length || state?.reason?.includes('checkpoint')) return 'Synchronization needs attention';
-  if (refreshing) return 'Synchronizing…';
-  if (state?.setupRequired) return 'Set up mobile billing';
-  if (state?.standalone && !state.paired) return state.catalogPending?'Standalone · catalog changes pending':'Standalone · saved on phone';
-  if (!state?.paired) return 'Connect to desktop';
-  const pending=!!(state.pending||state.catalogPending||state.libraryPending);
-  if (!state.connected) return pending?'Offline · changes pending':'Offline · saved locally';
-  return pending?'Connected · changes pending':'Connected · synchronized';
+  catalogConflicts?:readonly unknown[]; recoveryRestriction?:boolean; connectionError?:string;
+  syncError?:string; networkAvailable?:boolean; lastSync?:string;
 };
+export const synchronizationState = (state: ConnectionStatus | undefined, refreshing:boolean) => {
+  const financialConflict = !!state?.conflictCount;
+  const recoveryRestricted = !!state?.recoveryRestriction;
+  const catalogReview = !!state?.catalogConflicts?.length;
+  const pending = !!(state?.pending || state?.catalogPending || state?.libraryPending);
+  const connection = state?.standalone && !state.paired ? 'Standalone'
+    : state?.connected ? 'Connected'
+    : state?.connectionError ? 'Connection failed'
+    : !state?.paired ? 'Connect to desktop' : 'Offline';
+  const synchronization = financialConflict ? 'Financial conflict requires review'
+    : recoveryRestricted ? 'Recovery review required'
+    : state?.syncError ? 'Synchronization interrupted'
+    : refreshing ? 'Synchronizing…'
+    : catalogReview ? 'Catalog review required'
+    : pending ? 'Changes pending'
+    : state?.connected ? 'Synchronized' : 'Saved locally';
+  const warning = financialConflict || recoveryRestricted || !!state?.connectionError || !!state?.syncError;
+  const label = state?.setupRequired ? 'Set up mobile billing'
+    : synchronization === 'Synchronized' || synchronization === 'Saved locally' ? connection
+    : connection + ' · ' + synchronization;
+  return {connection, synchronization, pending, catalogReview, warning, label};
+};
+export const synchronizationLabel = (state: ConnectionStatus | undefined, refreshing:boolean) =>
+  synchronizationState(state, refreshing).label;
 export const activeDestination = (screen: string, origin: string): string => {
   if (['Invoice','Invoices'].includes(screen)) return 'Invoices';
   if (['Billing','Preview'].includes(screen)) return 'Billing';

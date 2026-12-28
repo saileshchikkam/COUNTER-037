@@ -543,8 +543,11 @@ function Studio({ initial }: { initial: Initial }) {
             const deadline = Date.now() + 8000;
             do {
               const state = await api<{lastSync?: string; status: string; conflictCount?: number; outboundPending?: number; pendingImports?: number; pendingDocuments?: number}>('link-status', {}, {signal: AbortSignal.timeout(2000)});
-              if (state.conflictCount) { result = 'Review synchronization conflicts'; break; }
-              if (state.lastSync && state.lastSync !== before.lastSync && state.status === 'connected' && !state.outboundPending && !state.pendingImports && !state.pendingDocuments) { result = 'Synchronized'; break; }
+              if (state.conflictCount) { result = 'Financial conflict requires review'; break; }
+              if (state.status === 'connected' && state.lastSync && state.lastSync !== before.lastSync) {
+                result = state.outboundPending || state.pendingImports || state.pendingDocuments ? 'Connected · changes pending' : 'Synchronized'; break;
+              }
+              if (state.status === 'connected') result = 'Connected · synchronization pending';
               await new Promise(resolve => window.setTimeout(resolve, 350));
             } while (Date.now() < deadline);
             if (result === 'Refreshed locally') result = 'Refreshed locally · Unable to connect';
@@ -557,7 +560,7 @@ function Studio({ initial }: { initial: Initial }) {
       setPreferences(local.preferences);
       setRecentSupply(await api<string[]>('recent-supply'));
       setRefreshRevision(value => value + 1);
-      inform(result);
+      if (result.includes('Unable to connect') || result.includes('conflict') || result.includes('pending')) inform(result);
     } catch (error) { report(error); }
     finally { refreshFlight.current = false; setRefreshing(false); }
   };
@@ -607,10 +610,10 @@ function Studio({ initial }: { initial: Initial }) {
           <button type="button"
             className={'link-pill ' + (phoneConnected ? 'is-connected' : phoneConnected === false ? 'is-offline' : 'is-waiting')}
             title={phoneConnected ? 'Paired phone connected · Open Desktop Link' : phoneConnected === false ? 'Phone offline · Recent mobile invoices may still be waiting to sync' : 'Checking phone connection'}
-            aria-label={phoneConnected ? 'Companion connected. Open Desktop Link' : authorityHolder === 'desktop' ? 'Windows primary billing active. Open Desktop Link' : 'Phone offline. Open Desktop Link'}
+            aria-label={phoneConnected ? 'Companion connected. Open Desktop Link' : 'Phone offline. Open Desktop Link'}
             onClick={() => openPage('/settings#link')}>
             <span className="link-dot" aria-hidden="true" />
-            <span>{phoneConnected ? 'Connected' : authorityHolder === 'desktop' ? 'Local' : 'Offline'}</span>
+            <span>{phoneConnected ? 'Connected' : phoneConnected === false ? 'Offline' : 'Checking'}</span>
           </button>
         )}
         <span className={refreshing ? "global-refresh refreshing" : "global-refresh"}>

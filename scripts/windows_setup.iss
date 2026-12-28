@@ -6,7 +6,7 @@
   #define EditionSlug "COUNTER-037"
 #endif
 #ifndef EditionVersion
-  #define EditionVersion "1.0.0-rc5"
+  #define EditionVersion "1.0.0-rc6"
 #endif
 #ifndef DefaultInstallDir
   #define DefaultInstallDir "{autopf}\" + EditionName
@@ -29,7 +29,7 @@ DisableDirPage=no
 DisableProgramGroupPage=yes
 UninstallDisplayIcon={app}\COUNTER-037.exe
 SetupIconFile={#SetupIcon}
-VersionInfoVersion=1.0.0.5
+VersionInfoVersion=1.0.0.6
 VersionInfoDescription=COUNTER-037 local-first GST billing studio
 OutputBaseFilename={#EditionSlug}-Setup-{#EditionVersion}-x64
 Compression=lzma2/fast

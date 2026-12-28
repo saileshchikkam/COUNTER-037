@@ -18,3 +18,7 @@ Use one maintained Windows implementation and one maintained Android implementat
 ## Phase 06 RC5 public baseline
 
 Public candidate 1.0.0-rc5, Android versionCode 6, preserves the established developer signing identity for compatible pilot updates and both supported ABIs. Do not publish or merge without owner approval. Use only synthetic data and reviewed shared source. See docs/audits/COUNTER-MOBILE-PHASE06-PUBLIC.md.
+
+## RC6 public candidate
+
+Public RC6 versionCode 7 retains the established pilot signer and both ABIs. Keep the connection and synchronization states separate from authority. No stable publication before owner approval. See docs/COUNTER-037-RC6-RELEASE-NOTES.md.

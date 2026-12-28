@@ -36,6 +36,8 @@ internal class PilotLink(private val context: Context, private val ledger: Pilot
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     @Volatile private var wakeRevision: String? = null
     @Volatile private var moreWork = false
+    @Volatile var authenticatedExchanges = 0L
+        private set
     @Volatile private var desktopPublicKey: String? = null
 
     // This is a notification only. A signed exchange still verifies every receipt and next number.
@@ -126,6 +128,7 @@ internal class PilotLink(private val context: Context, private val ledger: Pilot
             check(reply.getString("nonce") == nonce) { "The desktop response did not match this exchange." }
             desktopPublicKey?.let { ledger.recordDesktopKey(it) }
             val caughtUp = ledger.acknowledge(reply, endpoint)
+            authenticatedExchanges += 1
             moreWork = !caughtUp
             wakeRevision = reply.optString("wakeRevision").takeIf { it.isNotEmpty() }
             val uploaded = uploadOriginals(endpoint, epoch, reply)

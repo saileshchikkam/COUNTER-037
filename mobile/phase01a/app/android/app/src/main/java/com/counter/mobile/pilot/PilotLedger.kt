@@ -942,6 +942,7 @@ internal class PilotLedger(
             val reading = trustedReading(reply, local)
             db.execSQL("""UPDATE authority SET ack=?,catalogue=?,host=?,port=?,utc=?,uptime=?,boot=? WHERE id=1""",
                 arrayOf<Any>(acked, revision, endpoint.host, endpoint.port, reading.utc, reading.uptime, reading.boot))
+            writeValue(db, "last-authenticated-sync", Instant.ofEpochMilli(reading.utc).toString())
             !needsAnotherRound
         } else {
             db.execSQL("UPDATE authority SET ack=?,catalogue=? WHERE id=1", arrayOf<Any>(acked, revision))
@@ -1113,6 +1114,7 @@ internal class PilotLedger(
         db.rawQuery("SELECT value FROM mobile_billing WHERE key LIKE 'catalog-conflict:%' ORDER BY rowid DESC LIMIT 50", null)
             .use { rows -> while (rows.moveToNext()) conflicts.put(JSONObject(rows.getString(0))) }
         status.put("catalogConflicts", conflicts)
+        saved(db, "last-authenticated-sync")?.let { status.put("lastSync", it) }
         status.put("savedDraftCount", db.rawQuery("SELECT count(*) FROM mobile_billing WHERE $meaningfulDraft", null)
             .use { it.moveToFirst(); it.getInt(0) })
         status.put("catalogPending", db.rawQuery("SELECT count(*) FROM mobile_billing WHERE key LIKE 'catalog-queue:%'", null)
@@ -1180,7 +1182,7 @@ internal class PilotLedger(
                 status.put("ready", true)
             }
         } catch (blocked: IllegalStateException) {
-            status.put("ready", false).put("reason", blocked.message ?: "Authority is locked.")
+            status.put("ready", false).put("recoveryRestriction", !status.optBoolean("confirmDateRequired")).put("reason", blocked.message ?: "Authority is locked.")
         }
         if (saved(db, "billing") != "2" && status.optBoolean("ready")) {
             status.put("ready", false).put("reason",

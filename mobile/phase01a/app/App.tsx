@@ -7,7 +7,7 @@ import {SafeAreaProvider, SafeAreaView, useSafeAreaInsets} from 'react-native-sa
 import {mobileStyles, scheme} from './precision';
 import states from './states.json';
 import {Icon, OutlinedField, Selection} from './Components';
-import {currency as money, financialYear, readableDate, monthLabel, activeDestination, gstRates, bottomClearance, synchronizationLabel} from './presentation';
+import {currency as money, financialYear, readableDate, monthLabel, activeDestination, gstRates, bottomClearance, synchronizationState} from './presentation';
 
 type Party = {name?: string; address?: string; gstin?: string; mobile?: string};
 type Item = {description: string; hsn: string; quantity: string; unit: string; price: string;
@@ -37,7 +37,8 @@ type Status = {download?:DownloadedPdf;paired: boolean; connected: boolean; read
   authorityHolder?: 'desktop' | 'phone'; authorityLabel?: string; authorityRevision?: number;
   pendingTarget?: '' | 'desktop' | 'phone'; conflictCount?: number;
   archived?: Record<string, 'ready' | 'cached' | 'pending' | 'retry'>; lastSync?: string; catalogPending?: number;
-  catalogConflicts?: CatalogConflict[]; savedDraftCount?:number; confirmDateRequired?:boolean};
+  catalogConflicts?: CatalogConflict[]; savedDraftCount?:number; confirmDateRequired?:boolean;
+  recoveryRestriction?:boolean; connectionError?:string; syncError?:string; networkAvailable?:boolean};
 type LibraryRow = CatalogItem | CatalogParty | Receipt | SavedDraft;
 type Page = {rows: LibraryRow[]; more: boolean; years?: number[]; months?: string[]};
 type PilotUpdate = {state: string; latest: string; checked: string; notes: string; bytes: number; progress?: number};
@@ -289,15 +290,13 @@ function Workspace() {
     refreshFlight.current=true; setRefreshing(true);
     try {
       await update(async()=>{
-        if (!paired.current) { const raw=await pilot.status(); setNotice('Refreshed locally'); return raw; }
+        if (!paired.current) return pilot.status();
         try {
           await allowNetwork();
           const raw=await pilot.syncNow();
-          const result=JSON.parse(raw) as Status;
-          setNotice(result.conflictCount||result.catalogConflicts?.length?'':result.connected ? (result.pending||result.catalogPending||result.libraryPending?'Updated · Synchronization pending':'Synchronized'):'Refreshed locally · Unable to connect');
           return raw;
         } catch {
-          const raw=await pilot.status(); setNotice('Refreshed locally · Unable to connect'); return raw;
+          return pilot.status();
         }
       });
     } finally { refreshFlight.current=false; setRefreshing(false); }
@@ -476,8 +475,9 @@ function Workspace() {
   });
   const archive = (id: string) => status?.archived?.[id] ?? (selected?.id === id ? selected.documentStatus : status?.recent?.find(row=>row.id===id)?.documentStatus);
   const recentRows = status?.recent ?? [];
-  const syncLabel = synchronizationLabel(status,refreshing||(busy&&screen==='Desktop Link'));
-  const syncWarning=!!(status?.conflictCount||status?.catalogConflicts?.length||status?.reason?.includes('checkpoint'));
+  const connectionState = synchronizationState(status,refreshing||(busy&&screen==='Desktop Link'));
+  const syncLabel = connectionState.label;
+  const syncWarning = connectionState.warning;
   const ratesLabel=(receipt:Receipt)=>gstRates(receipt.draft?.items);
   const receiptRow=(receipt:Receipt)=><Pressable key={receipt.id} style={({pressed})=>[s.detailRow,pressed&&{opacity:.7}]} accessibilityRole="button"
     accessibilityLabel={'Invoice '+receipt.number+', '+(receipt.customer||'Walk-in customer')+', '+readableDate(receipt.date)+', '+money(receipt.grossPaise)+(ratesLabel(receipt)?', GST '+ratesLabel(receipt):'')} onPress={()=>openReceipt(receipt)}>
@@ -527,7 +527,7 @@ function Workspace() {
         <Pressable accessibilityRole="button" accessibilityLabel={'Desktop Link, '+syncLabel} onPress={()=>show('Desktop Link')} style={[s.section,{flexDirection:'row',alignItems:'center',minHeight:52,paddingVertical:8}]}>
           <Icon name={syncWarning?'info':'sync'} color={syncWarning?theme.warning:theme.primary} size={21}/>
           <View style={{flex:1,gap:2}}><Text style={syncWarning?s.warning:s.strong}>{syncLabel}</Text>
-            {status?.paired&&description(status.authorityHolder==='desktop'?'Windows holds billing authority':'Phone holds billing authority')}</View><Icon name="chevron" color={theme.muted} size={18}/>
+            </View><Icon name="chevron" color={theme.muted} size={18}/>
         </Pressable>
         <View style={[s.row,narrowQuickActions&&{flexDirection:'column',alignItems:'stretch',flexWrap:'nowrap'}]}>
           {action('Products',()=>show('Products'),true,false,'box',!narrowQuickActions)}
@@ -796,15 +796,19 @@ function Workspace() {
     case 'Desktop Link':
       content=<>{title('Desktop Link')}{section(<>
         <View style={s.row}><Icon name="desktop" color={theme.primary} size={28}/>
-          <View style={{flex:1,gap:4}}><Text style={syncWarning?s.warning:s.sectionHeading}>{syncLabel}</Text>
-            {status?.lastSync&&description('Last synchronization '+status.lastSync)}</View>
+          <View style={{flex:1,gap:4}}><Text style={syncWarning?s.warning:s.sectionHeading}>{connectionState.connection}</Text>
+            {description(connectionState.synchronization)}
+            {status?.lastSync&&description('Last successful synchronization '+new Date(status.lastSync).toLocaleString())}
+            {status?.networkAvailable===false&&description('Local network unavailable')}
+            {!!status?.connectionError&&description(status.connectionError)}
+            {!!status?.syncError&&description(status.syncError)}</View>
         </View>
         {status?.paired&&<><View style={s.divider}/><View style={s.row}>{description('Active billing device')}<Text style={s.strong}>{status.authorityLabel??'Windows'}</Text></View>
           {description(status.ready?'Offline billing available on this phone':'Save drafts on this phone when billing is unavailable.')}</>}
         {!!status?.reason&&description(status.reason)}
         {!!status?.conflictCount&&<Text style={s.warning}>Financial conflict detected ({status.conflictCount}). Open Diagnostics and review before issuing.</Text>}
-        {!!status?.catalogConflicts?.length&&<Text style={s.warning}>{status.catalogConflicts.length} catalog changes require review in Advanced Connection Settings.</Text>}
-        {status?.paired&&action('Synchronize now',()=>void update(async()=>{await allowNetwork();return pilot.syncNow();}),false,busy,'sync')}
+        {!!status?.catalogConflicts?.length&&description(status.catalogConflicts.length+' catalog change(s) pending review in Advanced Connection Settings.')}
+        {status?.paired&&action('Synchronize now',()=>void refreshAll(),false,busy||refreshing,'sync')}
         {status?.paired&&status.authorityHolder==='desktop'&&action('Continue billing on Phone',()=>void update(async()=>{await allowNetwork();return pilot.handover('phone');}),true,busy||!status.connected)}
         {status?.paired&&status.authorityHolder==='phone'&&action('Return billing to Windows',()=>void update(async()=>{await allowNetwork();return pilot.handover('desktop');}),true,busy||!status.connected)}
         {action('Scan desktop QR',()=>void update(async()=>{await allowNetwork();const payload=await pilot.scanQr();return payload?pilot.pair(payload):null;}),!!status?.paired,busy)}
@@ -862,7 +866,7 @@ function Workspace() {
       break;
     }
     case 'Software Updates': {
-      const appVersion = status?.appVersion || pilot?.appVersion || '1.0.0-rc5';
+      const appVersion = status?.appVersion || pilot?.appVersion || '1.0.0-rc6';
       content=<>{title('Software Updates')}{section(<>
         {description('Current version')}<Text style={s.value}>{appVersion}</Text>
         {description('Last successful check: '+(pilotUpdate?.checked||'Not checked'))}
@@ -883,7 +887,7 @@ function Workspace() {
       </>)}</>;
       break;
     case 'About': {
-      const appVersion = status?.appVersion || pilot?.appVersion || '1.0.0-rc5';
+      const appVersion = status?.appVersion || pilot?.appVersion || '1.0.0-rc6';
       content=<>{title('About')}{section(<><Image accessible={false} source={{uri:'pilot_mark'}} style={[s.brandMark, editionId === 'public' && {tintColor: undefined}]} resizeMode="contain"/>
         <Text style={s.strong}>{brand}</Text>{description(`GST Billing Studio · ${editionLabel}`)}{description(`${appVersion} · Local-first · GST Invoice v1.2`)}{description('Every bill. Every detail.')}{description('Complex engineering. Simple billing.')}{description('Soft Precision · Development edition')}</>)}</>;
       break;

@@ -43,6 +43,9 @@ class PilotModule(private val context: ReactApplicationContext) : ReactContextBa
     private val ledger by lazy { PilotLedger(context) }
     private val link by lazy { PilotLink(context, ledger) }
     @Volatile private var connected = false
+    private var connectionError: String? = null
+    private var syncError: String? = null
+    private var recoveryRejected = false
     private val nextRetry = AtomicLong()
     private var retryDelay = 5_000L
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
@@ -170,7 +173,7 @@ class PilotModule(private val context: ReactApplicationContext) : ReactContextBa
         if (!waiting.compareAndSet(false,true)) { promise.resolve(false); return }
         worker.execute {
             val enrollment = runCatching { ledger.enrollment()?.takeIf { it.ready } }.getOrNull()
-            if (enrollment == null || !connected || context.lifecycleState != LifecycleState.RESUMED) {
+            if (enrollment == null || !connected || syncError != null || SystemClock.elapsedRealtime() < nextRetry.get() || context.lifecycleState != LifecycleState.RESUMED) {
                 waiting.set(false); promise.resolve(false); return@execute
             }
             wakeWorker.execute {
@@ -443,24 +446,48 @@ class PilotModule(private val context: ReactApplicationContext) : ReactContextBa
 
     private fun synchronize(address: String, reportFailure: Boolean = false) {
         connected = false
+        connectionError = null
+        syncError = null
+        recoveryRejected = false
         if (BuildConfig.DEBUG && context.packageName.endsWith(".preview")) {
             if (reportFailure) throw DesktopLinkIssue("Preview is offline. Synthetic records remain available.")
             return
         }
+        val before = link.authenticatedExchanges
         try {
             link.sync(address)
             connected = true
         } catch (rejected: WitnessRejected) {
-            throw rejected
+            recoveryRejected = true
+            syncError = "The trusted desktop rejected the ledger checkpoint."
+            if (reportFailure) throw rejected
         } catch (issue: DesktopLinkIssue) {
-            throw issue
+            connectionError = issue.message
+            if (reportFailure) throw issue
         } catch (unavailable: IOException) {
-            if (reportFailure) throw DesktopLinkIssue("Could not reach the paired desktop. Open Desktop Link on Windows and check that both devices are on the same local network.")
+            connected = link.authenticatedExchanges > before
+            if (connected) syncError = "The authenticated exchange was interrupted. Pending records remain saved."
+            if (reportFailure) throw DesktopLinkIssue("Could not complete synchronization. Check Desktop Link and try again.")
+        } catch (blocked: IllegalStateException) {
+            connected = link.authenticatedExchanges > before
+            syncError = "The exchange requires review. Financial safeguards remain active."
+            if (reportFailure) throw blocked
+        } catch (denied: SecurityException) {
+            connectionError = "Check Local network permissions in Android Settings."
+            if (reportFailure) throw denied
         } finally {
-            retryDelay = if (connected) 5_000L else (retryDelay * 2).coerceAtMost(30_000L)
-            nextRetry.set(if (connected) 0 else SystemClock.elapsedRealtime() + retryDelay)
+            retryDelay = if (connected && syncError == null) 5_000L else (retryDelay * 2).coerceAtMost(30_000L)
+            nextRetry.set(if (connected && syncError == null) 0 else SystemClock.elapsedRealtime() + retryDelay)
         }
     }
+
+    private fun networkAvailable(): Boolean = connected || runCatching {
+        java.net.NetworkInterface.getNetworkInterfaces().toList().any { network ->
+            network.isUp && !network.isLoopback && network.inetAddresses.toList().any {
+                it is java.net.Inet4Address && it.isSiteLocalAddress
+            }
+        }
+    }.getOrDefault(false)
 
     private fun run(promise: Promise, download: (() -> org.json.JSONObject?)? = null, action: () -> Unit) {
         if (!busy.compareAndSet(false, true)) {
@@ -472,6 +499,10 @@ class PilotModule(private val context: ReactApplicationContext) : ReactContextBa
                 check(context.lifecycleState == LifecycleState.RESUMED) { "Reopen " + BuildConfig.BRAND_NAME + " to continue." }
                 action()
                 val result=ledger.status().put("connected",connected).put("appVersion", BuildConfig.VERSION_NAME)
+                    .put("networkAvailable", networkAvailable())
+                connectionError?.let { result.put("connectionError", it) }
+                syncError?.let { result.put("syncError", it) }
+                if (recoveryRejected) result.put("recoveryRestriction", true)
                 download?.invoke()?.let{result.put("download",it)}
                 promise.resolve(result.toString())
             } catch (failure: IllegalArgumentException) {
