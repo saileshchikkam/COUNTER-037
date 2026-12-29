@@ -35,10 +35,10 @@ APK_SIGNER = '228a3e7e2d6c391024d2b770472fa94b3d6385f7d9a60ccaef0406e5ffc2187a'
 
 
 def version(value):
-    match = re.fullmatch(r'(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})-(?:dev|rc([1-9]\d{0,4}))', value or '')
-    require(match is not None, 'The release has an unsupported pilot version.')
-    major, minor, patch, candidate = match.groups()
-    return int(major), int(minor), int(patch), int(candidate or 0)
+    match = re.fullmatch(r'(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})(?:-(dev|rc([1-9]\d{0,4})))?', value or '')
+    require(match is not None, 'The release version is unsupported.')
+    major, minor, patch, suffix, candidate = match.groups()
+    return int(major), int(minor), int(patch), 100_000 if suffix is None else int(candidate or 0)
 
 
 def read_json(raw):
@@ -170,18 +170,19 @@ class ReleaseClient:
 
 class UpdateTask:
     """Run optional network activity separately from the single billing worker."""
-    def __init__(self, config, staging, schema, os_version, *, edition=None):
+    def __init__(self, config, staging, schema, os_version, *, edition=None, allow_install=True):
         cfg = edition or edition_config()
         win = cfg['windows']
         and_cfg = cfg['android']
         self.config, self.staging, self.schema, self.os_version = config, staging, schema, os_version
         self.edition_id = cfg['editionId']
+        self.allow_install = allow_install
         self.product = win.get('updateProduct', PRODUCT)
         self.channel = win.get('updateChannel', CHANNEL)
         self.apk_id = and_cfg.get('applicationId', APK_ID)
         self.apk_signer = APK_SIGNER if self.edition_id == 'private' else and_cfg.get('signerSha256')
         self.lock = Lock()
-        self.state = {'state': 'idle', 'version': VERSION, 'configured': config.is_file(),
+        self.state = {'state': 'idle', 'version': VERSION, 'configured': self.edition_id == 'public' or config.is_file(),
                       'edition': self.edition_id, 'channel': self.channel, 'product': self.product}
         self.release = None
         self.package = None
@@ -195,7 +196,7 @@ class UpdateTask:
 
     def submit(self, action, access):
         require(action in ('check', 'download'), 'Unsupported update action.')
-        require(self.config.is_file(), 'The update service is not configured.')
+        require(self.edition_id == 'public' or self.config.is_file(), 'The update service is not configured.')
         with self.lock:
             require(self.state['state'] not in ('checking', 'downloading'), 'An update operation is already running.')
             self.session_access = access
@@ -222,8 +223,27 @@ class UpdateTask:
 
     def run(self, action, access):
         try:
-            client = ReleaseClient.configured(self.config, product=self.product, channel=self.channel, apk_id=self.apk_id, apk_signer=self.apk_signer)
-            latest = client.check(access, 'windows', self.schema, self.os_version)
+            if self.edition_id == 'public':
+                from .public_update import PublicReleaseClient
+                client = PublicReleaseClient(self.config, product=self.product, channel=self.channel)
+                discovered = client.discover('windows')
+                if discovered is None or version(discovered['version']) <= version(VERSION):
+                    with self.lock:
+                        self.release = self.package = None
+                        self.state.update(state='current', latest=None, bytes=0, notes='No newer stable public release is available.',
+                                          checked=datetime.now(timezone.utc).isoformat(), signedPublisher=False)
+                    return
+                if not self.allow_install or not self.config.is_file() or not discovered['manifest']:
+                    with self.lock:
+                        self.release = self.package = None
+                        self.state.update(state='manual', latest=discovered['version'], bytes=discovered['package']['size'],
+                                          notes=discovered['notes'], checked=datetime.now(timezone.utc).isoformat(), signedPublisher=False,
+                                          message='Trusted update verification is not configured. Review the official release page.')
+                    return
+                latest = client.check_verified(discovered, self.schema, self.os_version)
+            else:
+                client = ReleaseClient.configured(self.config, product=self.product, channel=self.channel, apk_id=self.apk_id, apk_signer=self.apk_signer)
+                latest = client.check(access, 'windows', self.schema, self.os_version)
             package = latest['packages']['windows']
             with self.lock:
                 selected = self.release
@@ -231,6 +251,10 @@ class UpdateTask:
                 self.package = None
                 self.state.update(latest=latest['version'], bytes=package['bytes'], notes=latest['notes'],
                                   checked=datetime.now(timezone.utc).isoformat(), signedPublisher=bool(package.get('publisherSha256')))
+            if self.edition_id == 'public' and not package.get('publisherSha256'):
+                with self.lock:
+                    self.state.update(state='manual', message='This Windows release has no verified publisher. Review the official release page.')
+                return
             if latest['version'] == VERSION:
                 with self.lock:
                     self.state['state'] = 'current'
@@ -287,6 +311,7 @@ def prepare_windows(billing):
             path.stat().st_size == package["bytes"] and file_hash(path) == package["sha256"],
             "The verified installer has changed. Download it again.")
     require(shutil.disk_usage(path.parent).free >= MIN_SPACE, "Free space before preparing the update.")
+    require(task.edition_id != 'public' or package.get("publisherSha256"), 'A public update requires a verified Windows publisher.')
     windows_publisher(path, package.get("publisherSha256"))
     billing.linked_vault.create("pre-update")
     return {"path": str(path), "sha256": package["sha256"], "version": release["version"]}

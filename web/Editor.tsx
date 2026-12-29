@@ -36,7 +36,7 @@ export function Editor({ record, proposedNumber, linkedNumberHint, currentBusine
   return <div className="editor-pane" id="billing-editor" tabIndex={0} role="region" aria-label="Invoice editor">
     <div className="editor-content">
       <div className="editor-title">
-        <h1>{issued ? (isProduction() ? 'Invoice' : 'Test invoice') : 'Invoice editor'}</h1>
+        <h1>{issued ? (isProduction() ? 'Invoice' : 'Practice invoice') : 'Invoice editor'}</h1>
         {issued && <span className="issued-number">{record.number}</span>}
         {!issued && record.correction_of && <span className="issued-number">Linked test correction draft</span>}
         {!issued && <div className="editor-jumps">

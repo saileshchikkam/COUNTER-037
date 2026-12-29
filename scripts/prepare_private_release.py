@@ -16,9 +16,9 @@ from counter.private_update import APK_ID, APK_SIGNER, CHANNEL, PRODUCT, PROTOCO
 from counter.storage import file_hash
 
 
-def metadata(path, minimum_os):
+def metadata(path, minimum_os, schema=3):
     return {'file': path.name, 'bytes': path.stat().st_size, 'sha256': file_hash(path),
-            'schemaMin': 3, 'schemaMax': 3, 'minimumOs': minimum_os}
+            'schemaMin': schema, 'schemaMax': schema, 'minimumOs': minimum_os}
 
 
 def main():
@@ -61,15 +61,15 @@ def main():
         key = Ed25519PrivateKey.generate()
     now = datetime.now(timezone.utc)
     win = {**metadata(args.windows,10240),'publisherSha256':args.publisher_sha256}
-    android = {**metadata(args.android,34),'applicationId':APK_ID,'signerSha256':APK_SIGNER,'versionCode':int(apk[2])}
+    android = {**metadata(args.android,34,4),'applicationId':APK_ID,'signerSha256':APK_SIGNER,'versionCode':int(apk[2])}
     manifest = dict(schema=1,id=str(uuid4()),product=PRODUCT,channel=CHANNEL,version=VERSION,
         minimumVersion='0.4.0-dev',build=build,published=now.isoformat(),expires=(now+timedelta(days=14)).isoformat(),
         protocolMin=PROTOCOL,protocolMax=PROTOCOL,notes=args.notes.read_text(encoding='utf-8-sig').strip(),
         packages={'windows':win,'android':android})
     data=json.dumps(manifest,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode('utf-8')
     envelope=json.dumps({'manifest':b64encode(data).decode(),'signature':b64encode(key.sign(data)).decode()}).encode()
-    for platform, os_version in [('windows',26100),('android',36)]:
-        verified_release(envelope,key.public_key(),platform,3,os_version,current='0.4.0-dev',version_code=7)
+    for platform, schema, os_version in [('windows',3,26100),('android',4,36)]:
+        verified_release(envelope,key.public_key(),platform,schema,os_version,current='0.4.0-dev',version_code=7)
     output.mkdir(parents=True)
     (output/'signed-release.json').write_bytes(envelope)
     (output/'release-public-key.b64').write_text(b64encode(key.public_key().public_bytes(

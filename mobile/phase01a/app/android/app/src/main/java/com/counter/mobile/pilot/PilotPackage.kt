@@ -116,7 +116,9 @@ class PilotModule(private val context: ReactApplicationContext) : ReactContextBa
                         written?.let {
                             check(it.getString("ledgerHash") == checked.getString("ledgerHash") &&
                                 it.getLong("receipts") == checked.getLong("receipts") &&
-                                it.getInt("originals") == checked.getInt("originals"))
+                                it.getInt("originals") == checked.getInt("originals") &&
+                                it.getString("stateHash") == checked.getString("stateHash"))
+                            if (!ledger.productionMode) ledger.recordPortableUpdateRecovery(checked)
                         }
                         request.promise.resolve(checked.toString())
                     } catch (_: Exception) {
@@ -493,6 +495,23 @@ class PilotModule(private val context: ReactApplicationContext) : ReactContextBa
             }, date.year, date.monthValue-1, date.dayOfMonth)
             dialog.setOnCancelListener { promise.resolve(null) }
             dialog.show()
+        }
+    }
+
+    @ReactMethod
+    fun openPublicReleases(promise: Promise) {
+        val activity = context.currentActivity
+        if (BuildConfig.EDITION_ID != "public" || activity == null) {
+            promise.reject("COUNTER_UPDATE", "The public release page is unavailable.")
+            return
+        }
+        activity.runOnUiThread {
+            try {
+                activity.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(PublicGitHub.PAGE)))
+                promise.resolve(null)
+            } catch (_: Exception) {
+                promise.reject("COUNTER_UPDATE", "Could not open the official release page.")
+            }
         }
     }
 

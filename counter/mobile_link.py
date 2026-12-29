@@ -402,7 +402,7 @@ class IntegratedWitness(Witness):
         if not profile.get('name') and not profile.get('gstin'):
             return 0
         profile = profile_data(profile, complete=True)
-        require(profile['series'] == 'TST', 'The private pilot requires the synthetic series.')
+        require(profile['series'] == 'TST', 'This linked profile is configured for practice invoices only.')
         row = db.execute('SELECT revision,snapshot FROM mobile_profiles ORDER BY revision DESC LIMIT 1').fetchone()
         revision, previous = row if row else (0, '')
         snapshot = storage_encode(profile)
@@ -1023,7 +1023,7 @@ class IntegratedWitness(Witness):
         revision = receipt.get('profileRevision', 1)
         if self.edition == 'public' and receipt['source'] == 'phone' and db.execute('SELECT COUNT(*) FROM mobile_profiles').fetchone()[0] == 0:
             approved_profile = profile_data(receipt['profile'], complete=True)
-            require(approved_profile['series'] == 'TST', 'The public edition requires the synthetic series.')
+            require(approved_profile['series'] == 'TST', 'This linked profile is configured for practice invoices only.')
             db.execute('INSERT INTO mobile_profiles VALUES(?,?)', (revision, storage_encode(approved_profile)))
         else:
             approved_profile = self.profile_at(db, revision)
@@ -1034,7 +1034,7 @@ class IntegratedWitness(Witness):
                 receipt['templateVersion'] == TEMPLATE and receipt['result'] == wire_result(result) and
                 receipt['grossPaise'] == str(result['totals']['gross']) and receipt['taxPaise'] == str(result['totals']['tax']) and
                 receipt['words'] == amount_words(result['totals']['gross']) and not draft.get('correction_of'),
-                'The synthetic invoice does not match the approved financial rules.')
+                'The invoice does not match the approved financial rules.')
         if receipt['source'] == 'desktop' and origin != DESKTOP_ORIGINAL_PROTOCOL:
             queued = db.execute('SELECT draft FROM billing_requests WHERE uuid=?', (receipt['id'],)).fetchone()
             bound = db.execute('SELECT revision FROM request_profiles WHERE uuid=?', (receipt['id'],)).fetchone()
@@ -1699,7 +1699,7 @@ class MobileLink:
     def queue_bill(self, billing, raw):
         store = billing.store
         draft, profile, _ = final_values(raw, store.profile())
-        require(profile['series'] == 'TST' and not draft.get('correction_of'), 'Only synthetic invoices can issue here.')
+        require(profile['series'] == 'TST' and not draft.get('correction_of'), 'This connection permits practice invoices only.')
         require(draft['date'] == self.witness.today(), 'Use the current Asia/Kolkata invoice date.')
         self.witness.require_access()
         key = draft['id']

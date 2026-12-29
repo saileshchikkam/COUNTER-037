@@ -64,7 +64,7 @@ function ProfileDialog({ profile, states, busy, close, save, mobileLink, edition
         onValue={value => setDraft(previous => ({ ...previous, [key]: value }))} />)}
       <Select label="Supplier state" value={draft.state} options={states}
         onValue={state => setDraft(previous => ({ ...previous, state }))} />
-      {!isProduction() && !mobileLink && <Field label="Test invoice series" value="TST" readOnly />}
+      {!isProduction() && !mobileLink && <Field label="Practice invoice series" value="TST" readOnly />}
     </div>
     {error && <p className="field-error" role="alert">{error}</p>}
   </Dialog>;
@@ -593,7 +593,7 @@ function Studio({ initial }: { initial: Initial }) {
     <header className="app-header chrome">
       <div className="brand">
         <span className="product-mark" aria-hidden="true" />
-        <div className="brand-text"><strong>{initial.edition?.name || profile.name || 'COUNTER-037'}</strong>{!isProduction() && <small className="environment-label">{mode() === 'candidate' ? 'Candidate' : 'Development'}</small>}</div>
+        <div className="brand-text"><strong>{initial.edition?.name || profile.name || 'COUNTER-037'}</strong></div>
       </div>
       <div className="header-end"><nav aria-label="Billing navigation" className="main-nav">
         {nav.map(([target, label]) => (target === path || (target === '/invoice-book' && route))
@@ -700,10 +700,10 @@ function Studio({ initial }: { initial: Initial }) {
       <Button onClick={() => startNew('discard')} disabled={busy}>Discard draft</Button>
       <Button kind="filled" onClick={() => startNew('save')} disabled={busy}>Save and start new</Button>
     </>}><p>Save this draft to reopen it later, or discard it and begin a new invoice.</p></Dialog>}
-    {modal?.type === 'issue' && <Dialog title={isProduction() || initial.mobileLink ? 'Finalize invoice?' : 'Finalize test invoice?'} close={close} actions={<>
+    {modal?.type === 'issue' && <Dialog title={isProduction() ? 'Finalize invoice?' : 'Finalize practice invoice?'} close={close} actions={<>
       <Button onClick={close} disabled={busy}>Cancel</Button>
       <Button kind="filled" onClick={finalize} disabled={busy || draftPending}>{isProduction() || initial.mobileLink ? 'Finalize invoice' : isDesktop() ? 'Finalize and print' : preferences.auto_pdf ? 'Finalize and export' : 'Finalize invoice'}</Button>
-    </>}>{initial.mobileLink ? <>
+    </>}>{!isProduction() && <p className="quiet-text">This document is for practice and cannot be used as a tax invoice.</p>}{initial.mobileLink ? <>
       {(currentProposal?.number || currentProposal?.linked?.currentNext || currentProposal?.linked?.lastKnown) &&
         <p>Invoice <strong className="sp-mono">{currentProposal?.number ?? currentProposal?.linked?.currentNext ?? currentProposal?.linked?.lastKnown}</strong></p>}
       <p className="quiet-text">{authorityHolder === 'desktop'

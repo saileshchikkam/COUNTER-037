@@ -80,3 +80,7 @@ Public and private applications use shared Windows and Android source, separate 
 ## Phase 05G — refresh, export and update lifecycle
 
 The application coordinates refresh through bounded single-flight synchronization while preserving unsaved editor/settings state. User-visible exports report completion only after the native file operation, and retain original PDF hashes. Reports preserve typed values and center headers, left-align data. Software updates verify edition, platform, signature, version, hash and recovery proof; keep distribution optional and local billing available. Windows Setup waits for the shared UI/worker guard. Android updates retain package identity and signer; switching a public development signing certificate is incompatible with existing installations, so preserve the installed pilot signing identity. See [Phase 05G audit](audits/COUNTER-MOBILE-PHASE05G.md).
+
+## Phase 08
+
+Normal branding is independent of financial approval. Public release discovery uses a pinned official repository and signed edition/platform manifest; signed public package metadata is prepared by scripts/prepare_public_release.py. Windows requires publisher verification for in-app installation. Android requires compatible package signing and current recovery evidence. The linked production and full-image rollback gates remain open. See RELEASE-STATUS.md.

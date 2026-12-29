@@ -45,7 +45,7 @@ type Page = {rows: LibraryRow[]; more: boolean; years?: number[]; months?: strin
 type PilotUpdate = {state: string; latest: string; checked: string; notes: string; bytes: number; progress?: number};
 type Pilot = {
   systemBars(dark:boolean):void; downloadPermissionNeeded(): Promise<boolean>; notifyLastDownload(): Promise<null>; downloadedPdf(share:boolean):Promise<string>;
-  updateConfigured(): Promise<boolean>; pickDate(value:string):Promise<string|null>; pdfThumbnail(id:string):Promise<string|null>;
+  openPublicReleases():Promise<null>; updateConfigured(): Promise<boolean>; pickDate(value:string):Promise<string|null>; pdfThumbnail(id:string):Promise<string|null>;
   updateCheck(access: string, download: boolean): Promise<string>;
   updateProgress(): Promise<number>; updateInstall(): Promise<string>; consumeUpdateIntent(): Promise<boolean>; diagnostics(): Promise<string>;
   status(): Promise<string>;
@@ -387,7 +387,7 @@ function Workspace() {
     finally { updateFlight.current=false;setUpdateBusy(false); }
   };
   useEffect(()=>{
-    if(!configured||!releaseAccess||pilotUpdate?.state!=='current')return;
+    if(!configured||(editionId==='private'&&!releaseAccess)||pilotUpdate?.state!=='current')return;
     const timer=setInterval(()=>{
       if(AppState.currentState==='active'&&!commandPending.current&&['Home','Settings','Software Updates'].includes(screen))void checkUpdate(false,true);
     },15*60*1000);
@@ -767,13 +767,13 @@ function Workspace() {
             <Text style={s.strong}>{money(preview?.result.totals[key])}</Text></View>)}
         {description(preview?.words ?? '')}
       </>)}
-      {!status?.production && description('Development invoice · not for business use')}
+      {!status?.production && description('Practice invoice · not valid for tax use')}
       {status?.production&&<Pressable accessibilityRole="checkbox" accessibilityState={{checked:productionConfirmed}}
         onPress={()=>setProductionConfirmed(!productionConfirmed)} style={[s.secondary,s.action]}>
         <Text style={s.secondaryLabel}>{productionConfirmed?'Confirmed: ordinary domestic goods':'Confirm ordinary domestic goods'}</Text>
       </Pressable>}
       {busy && !!issueStage && <Text accessibilityLiveRegion="polite" style={s.label}>{issueStage}</Text>}
-      {action('Finalize invoice', issue, false, busy || !canFinalizeConnected || (!!status?.production&&!productionConfirmed))}
+      {action(status?.production?'Finalize invoice':'Finalize practice invoice', issue, false, busy || !canFinalizeConnected || (!!status?.production&&!productionConfirmed))}
       {!canFinalizeConnected && description(status?.reason ?? 'Billing authority is currently unavailable.')}
       {canFinalizeConnected && status?.paired && status?.authorityHolder === 'desktop' && !status?.connected && !status?.networkAvailable && description('Windows holds the shared invoice series. Reconnect to transfer billing to this phone. You can save this draft offline.')}
       {status?.confirmDateRequired&&action('Confirm '+readableDate(status.day),()=>void update(()=>pilot.confirmStandaloneClock(status.day)),true,busy)}
@@ -847,7 +847,7 @@ function Workspace() {
       break;
     case 'Business Profile':
       content=<>{title('Business Profile')}{(status?.allowStandaloneProfile&&!status?.paired)?section(<>
-        {!status?.production&&description('Development profile · production billing requires approval.')}
+        {!status?.production&&description('To issue tax invoices, complete business verification and approval.')}
         {field('Business name',profName,setProfName)}
         {field('Business GSTIN',profGstin,setProfGstin)}
         {field('Address',profAddress,setProfAddress,{multiline:true})}
@@ -1008,13 +1008,16 @@ function Workspace() {
       break;
     }
     case 'Software Updates': {
-      const appVersion = status?.appVersion || pilot?.appVersion || '1.0.0-rc8';
+      const appVersion = status?.appVersion || pilot?.appVersion || '1.0.0-rc9';
       content=<>{title('Software Updates')}{section(<>
         {description('Current version')}<Text style={s.value}>{appVersion}</Text>
         {description('Last successful check: '+(pilotUpdate?.checked||'Not checked'))}
-        {configured===undefined?description('Checking local update configuration…'):!configured?description(`${editionId==='public'?'Public':'Private'} update service is not configured. Billing remains available offline.`):field(`${editionId==='public'?'Public':'Private'} release access`,releaseAccess,setReleaseAccess,{secure:true})}
+        {configured===undefined?description('Checking update availability…'):editionId==='public'?description('Official public GitHub releases'):!configured?
+          description('Restricted updates are delivered through verified local packages. Billing remains available offline.'):
+          field('Restricted release access',releaseAccess,setReleaseAccess,{secure:true})}
         {action('Check for Updates',()=>configured?void checkUpdate(false):setNotice('The update service is not configured.'),false,updateBusy||configured===undefined)}
-        {pilotUpdate&&<>{description(({current:'Up to date',available:'Update available',ready:'Ready to install',error:'Unable to check'} as Record<string,string>)[pilotUpdate.state]??pilotUpdate.state)}{description(pilotUpdate.latest)}{description(pilotUpdate.notes)}
+        {editionId==='public'&&action('Official releases',()=>void pilot.openPublicReleases().catch(()=>setNotice('Could not open the release page.')),true,updateBusy)}
+        {pilotUpdate&&<>{description(({current:'Up to date',available:'Update available',manual:'Manual update available',ready:'Ready to install',error:'Unable to check'} as Record<string,string>)[pilotUpdate.state]??pilotUpdate.state)}{description(pilotUpdate.latest)}{description(pilotUpdate.notes)}
           {pilotUpdate.bytes>0&&description(Math.round(pilotUpdate.bytes/1024)+' KB')}
           {updateBusy&&description('Downloaded '+Math.round(updateBytes/1024)+' KB')}
           {configured&&action('Download update',()=>void checkUpdate(true),true,updateBusy||pilotUpdate.state!=='available')}
@@ -1029,9 +1032,9 @@ function Workspace() {
       </>)}</>;
       break;
     case 'About': {
-      const appVersion = status?.appVersion || pilot?.appVersion || '1.0.0-rc8';
+      const appVersion = status?.appVersion || pilot?.appVersion || '1.0.0-rc9';
       content=<>{title('About')}{section(<><Image accessible={false} source={{uri:'pilot_mark'}} style={[s.brandMark, editionId === 'public' && {tintColor: undefined}]} resizeMode="contain"/>
-        <Text style={s.strong}>{brand}</Text>{description(`GST Billing Studio · ${editionLabel}`)}{description(`${appVersion} · Local-first · GST Invoice v1.2`)}{description('Every bill. Every detail.')}{description('Complex engineering. Simple billing.')}{description(status?.production ? 'Soft Precision' : 'Soft Precision · Release candidate')}</>)}</>;
+        <Text style={s.strong}>{brand}</Text>{description(`GST Billing Studio · ${editionLabel}`)}{description(`${appVersion} · Local-first · GST Invoice v1.2`)}{description('Every bill. Every detail.')}{description('Complex engineering. Simple billing.')}{description('Soft Precision')}{!status?.production&&description('Tax invoicing: approval pending')}</>)}</>;
       break;
     }
   }

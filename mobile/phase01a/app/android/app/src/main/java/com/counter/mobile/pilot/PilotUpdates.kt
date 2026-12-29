@@ -34,7 +34,7 @@ internal class PilotUpdates(private val context: Context) {
         val raw = context.assets.open(BuildConfig.UPDATE_CONFIG_ASSET).use { it.readNBytes(4097) }
         check(raw.size <= 4096) { "The update configuration is invalid." }
         val json = JSONObject(raw.toString(Charsets.UTF_8))
-        val uri = URI(json.getString("origin"))
+        val uri = URI(if (BuildConfig.EDITION_ID == "public") "https://github.com" else json.getString("origin"))
         check(uri.scheme == "https" && uri.host != null && uri.userInfo == null &&
             uri.query == null && uri.fragment == null && uri.path in listOf("", "/")) {
             "The private update service configuration is invalid."
@@ -42,7 +42,7 @@ internal class PilotUpdates(private val context: Context) {
         return Config(uri.toString().trimEnd('/'), Base64.getDecoder().decode(json.getString("publicKey")))
     }
 
-    fun configured(): Boolean = runCatching { config() }.isSuccess
+    fun configured(): Boolean = BuildConfig.EDITION_ID == "public" || runCatching { config() }.isSuccess
 
     private fun open(config: Config, path: String, access: String): HttpsURLConnection {
         require(Regex("[A-Za-z0-9._~+/-]{16,2048}={0,2}").matches(access)) { "An authorized update session is required." }
@@ -66,18 +66,22 @@ internal class PilotUpdates(private val context: Context) {
     }
 
     private fun version(value: String): List<Int> {
-        val parts = Regex("(0|[1-9][0-9]{0,4})\\.(0|[1-9][0-9]{0,4})\\.(0|[1-9][0-9]{0,4})-(?:dev|rc([1-9][0-9]{0,4}))")
+        val parts = Regex("(0|[1-9][0-9]{0,4})\\.(0|[1-9][0-9]{0,4})\\.(0|[1-9][0-9]{0,4})(?:-(dev|rc([1-9][0-9]{0,4})))?")
             .matchEntire(value) ?: error("The release version is unsupported.")
-        return parts.groupValues.drop(1).take(3).map(String::toInt) + (parts.groupValues[4].toIntOrNull() ?: 0)
+        val rank = if (parts.groupValues[4].isEmpty()) 100_000 else parts.groupValues[5].toIntOrNull() ?: 0
+        return parts.groupValues.drop(1).take(3).map(String::toInt) + rank
     }
     private fun compare(left: String, right: String): Int {
         return version(left).zip(version(right)).map { (a,b) -> a.compareTo(b) }.firstOrNull { it != 0 } ?: 0
     }
 
-    private fun manifest(config: Config, access: String): JSONObject {
-        val connection = open(config, "/pilot/releases/latest", access)
-        val raw = try { connection.inputStream.use { it.readNBytes(65_537) } }
-        finally { connection.disconnect() }
+    private fun manifest(config: Config, access: String, discovered: PublicGitHub.Release? = null): JSONObject {
+        val raw = if (discovered != null) PublicGitHub.readManifest(checkNotNull(discovered.manifest))
+        else {
+            val connection = open(config, "/pilot/releases/latest", access)
+            try { connection.inputStream.use { it.readNBytes(65_537) } }
+            finally { connection.disconnect() }
+        }
         check(raw.size <= 65_536)
         val envelope = JSONObject(raw.toString(Charsets.UTF_8))
         check(envelope.keys().asSequence().toSet() == setOf("manifest", "signature"))
@@ -103,7 +107,7 @@ internal class PilotUpdates(private val context: Context) {
         val current = BuildConfig.VERSION_NAME
         check(compare(target, current) >= 0 && compare(value.getString("minimumVersion"), current) <= 0 &&
             2 in value.getInt("protocolMin")..value.getInt("protocolMax") && value.getString("notes").length <= 4096) {
-            "The update cannot safely update this pilot."
+            "The update cannot safely migrate this installation."
         }
         val apk = value.getJSONObject("packages").getJSONObject("android")
         check(Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,100}\\.apk").matches(apk.getString("file")) &&
@@ -111,8 +115,13 @@ internal class PilotUpdates(private val context: Context) {
             apk.getString("applicationId") == context.packageName && apk.getString("signerSha256") in installedSigners() &&
             apk.getLong("versionCode") >= BuildConfig.VERSION_CODE &&
             (target == current || apk.getLong("versionCode") > BuildConfig.VERSION_CODE) &&
-            apk.getInt("minimumOs") in 1..Build.VERSION.SDK_INT && 3 in apk.getInt("schemaMin")..apk.getInt("schemaMax")) {
+            apk.getInt("minimumOs") in 1..Build.VERSION.SDK_INT && 4 in apk.getInt("schemaMin")..apk.getInt("schemaMax")) {
             "The Android package identity, version or compatibility is invalid."
+        }
+        if (discovered != null) check(target == discovered.version &&
+            apk.getString("file") == discovered.apk.file && apk.getLong("bytes") == discovered.apk.bytes &&
+            apk.getString("sha256") == discovered.apk.hash) {
+            "The signed update does not match the published Android asset."
         }
         return value
     }
@@ -127,11 +136,23 @@ internal class PilotUpdates(private val context: Context) {
 
     fun check(access: String, download: Boolean): JSONObject {
         downloaded = null
-        val config = try { config() } catch (_: java.io.FileNotFoundException) {
-            error("Private updates haven’t been configured on this phone.")
+        val public = BuildConfig.EDITION_ID == "public"
+        val discovered = if (public) PublicGitHub.discover() else null
+        if (public && (discovered == null || compare(discovered.version, BuildConfig.VERSION_NAME) <= 0)) {
+            release = null
+            return JSONObject().put("state", "current").put("latest", BuildConfig.VERSION_NAME)
+                .put("checked", Instant.now().toString()).put("bytes", 0).put("notes", "No newer stable public release is available.")
         }
+        val config = runCatching { config() }.getOrNull()
+        if (public && (config == null || discovered?.manifest == null)) {
+            release = null
+            return JSONObject().put("state", "manual").put("latest", discovered!!.version)
+                .put("checked", Instant.now().toString()).put("bytes", discovered.apk.bytes)
+                .put("notes", "Trusted update verification is unavailable. Review the official release page.")
+        }
+        checkNotNull(config) { "Restricted updates have not been configured on this phone." }
         val previous = release
-        val latest = manifest(config, access)
+        val latest = manifest(config, access, discovered)
         release = latest
         checked = Instant.now()
         val packageInfo = latest.getJSONObject("packages").getJSONObject("android")
@@ -145,7 +166,8 @@ internal class PilotUpdates(private val context: Context) {
         }
         val tmp = File.createTempFile(".pilot-", ".part", folder)
         try {
-            val connection = open(config, "/pilot/releases/" + latest.getString("id") + "/" + packageInfo.getString("file"), access)
+            val connection = if (discovered != null) checkNotNull(PublicGitHub.open(discovered.apk.url, "application/octet-stream"))
+                else open(config, "/pilot/releases/" + latest.getString("id") + "/" + packageInfo.getString("file"), access)
             progress = 0
             try {
                 connection.inputStream.use { stream ->

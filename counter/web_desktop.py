@@ -78,7 +78,7 @@ class Page(QWebEnginePage):
 class Window(QMainWindow):
     def __init__(self, root, url, token=None, *, private_pilot=False):
         super().__init__()
-        self.setWindowTitle(f'{QApplication.applicationName()} | GST Billing Studio')
+        self.setWindowTitle(QApplication.applicationName())
         self.allow_close = False
         self.closing = False
         self.printing = False
@@ -247,6 +247,11 @@ class Window(QMainWindow):
                 if QDesktopServices.openUrl(QUrl.fromLocalFile(str(selected))):
                     return
             self.notify_download('The exported file could not be opened.', error=True)
+            return
+        if path == '/desktop-command/public-releases' and self.requests.token:
+            from .edition import edition_id
+            if edition_id() == 'public':
+                QDesktopServices.openUrl(QUrl('https://github.com/saileshchikkam/COUNTER-037/releases'))
             return
         if path == '/desktop-command/update' and self.private_pilot and self.requests.token and not (self.printing or self.closing):
             approval = QMessageBox.question(self, 'Install verified update?',

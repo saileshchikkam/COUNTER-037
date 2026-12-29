@@ -34,6 +34,7 @@ class InvoicePdfProbe : Instrumentation() {
                 return
             }
             if (standalone) {
+                publicReleaseQualification()
                 standaloneQualification()
                 report.putString("stream", "\nPASS: standalone profile, local catalogs, archived filtering, multiple saved drafts, first issue, retry, restore, application restart, reboot confirmation, same-boot clock rejection, FY rollover, encrypted recovery inspection, wrong passphrase and corruption rejection.\n")
                 finish(Activity.RESULT_OK, report)
@@ -161,6 +162,19 @@ class InvoicePdfProbe : Instrumentation() {
         }
     }
 
+    private fun publicReleaseQualification() {
+        val url=PublicGitHub.PAGE+"/download/v1.0.0/COUNTER-037-1.0.0.apk"
+        val asset=JSONObject().put("name","COUNTER-037-1.0.0.apk")
+            .put("size",1024).put("digest","sha256:"+"a".repeat(64)).put("browser_download_url",url)
+        val release=JSONObject().put("tag_name","v1.0.0").put("draft",false).put("prerelease",false)
+            .put("assets",JSONArray().put(asset))
+        check(PublicGitHub.parse(release).apk.url==url)
+        check(runCatching { PublicGitHub.parse(JSONObject(release.toString()).put("prerelease",true)) }.isFailure)
+        check(runCatching { PublicGitHub.parse(JSONObject(release.toString()).put("assets",JSONArray().put(asset).put(asset))) }.isFailure)
+        asset.put("browser_download_url","https://example.invalid/file.apk")
+        check(runCatching { PublicGitHub.parse(release) }.isFailure)
+    }
+
     private fun standaloneQualification() {
         check(BuildConfig.EDITION_ID == "public")
         val namespace = "counter-phase06-fixture-" + UUID.randomUUID()
@@ -232,6 +246,11 @@ class InvoicePdfProbe : Instrumentation() {
                     val damaged=bytes.clone().also { it[it.size/2]=(it[it.size/2].toInt() xor 1).toByte() }
                     check(runCatching { recovery.inspect(passphrase,damaged.inputStream()) }.isFailure)
                     check(ledger.status().getBoolean("ready") && ledger.status().getString("next")=="002")
+                    check(runCatching { ledger.requireUpdateRecovery() }.isFailure)
+                    ledger.recordPortableUpdateRecovery(inspected)
+                    ledger.requireUpdateRecovery()
+                    ledger.queueCatalog("customers",JSONObject().put("name","New recovery fixture customer").toString(),null,null)
+                    check(runCatching { ledger.requireUpdateRecovery() }.isFailure)
                 } finally { passphrase.fill('\u0000'); wrong.fill('\u0000') }
                 check(ledger.page("drafts","",0,null,null).getJSONArray("rows").length()==1)
                 check(ledger.status().getString("next")=="002")

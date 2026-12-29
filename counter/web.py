@@ -151,8 +151,9 @@ class Billing:
         self.private_updates = None
         if mobile_link:
             from .private_recovery import LinkedVault
-            from .private_update import UpdateTask
             self.linked_vault = LinkedVault(self)
+        if mobile_link or (self.installed and self.edition['editionId'] == 'public'):
+            from .private_update import UpdateTask
             schema = store.db.execute('PRAGMA user_version').fetchone()[0]
             os_build = sys.getwindowsversion().build if sys.platform == 'win32' else 0
             trust_root = Path(sys._MEIPASS) if getattr(sys, 'frozen', False) else store.root.parent
@@ -160,7 +161,8 @@ class Billing:
             cfg_file = trust_root / cfg_name
             if self.edition['editionId'] == 'private' and not cfg_file.is_file():
                 cfg_file = trust_root / 'private-update.json'
-            self.private_updates = UpdateTask(cfg_file, store.root.parent / 'update-staging', schema, os_build, edition=self.edition)
+            self.private_updates = UpdateTask(cfg_file, store.root.parent / 'update-staging', schema, os_build,
+                                              edition=self.edition, allow_install=bool(mobile_link))
         self.archive_queue = deque()
         self.next_archive_scan = 0
         self.archive_errors = {}
@@ -466,7 +468,10 @@ class Billing:
         if action == 'refresh-state':
             return {'profile': store.profile(), 'preferences': self.preferences()}
         if action.startswith('private-'):
-            require(self.mobile_link is not None, 'Private maintenance is available only in the linked pilot.')
+            if action in ('private-update-status', 'private-update-check'):
+                require(self.private_updates is not None, 'Updates are available in the installed application.')
+            else:
+                require(self.mobile_link is not None, 'Linked device maintenance is unavailable.')
             if action == 'private-update-status':
                 return self.private_updates.status()
             if action in ('private-update-check', 'private-update-download'):
@@ -894,6 +899,7 @@ class LocalServer(HTTPServer):
             self.billing.mobile_link.refresh_network()
             self.billing.mobile_link.drain(self.billing)
             self.billing.linked_vault.tick()
+        if self.billing.private_updates:
             self.billing.private_updates.tick()
 
 

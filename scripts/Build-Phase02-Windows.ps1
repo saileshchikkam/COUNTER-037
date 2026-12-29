@@ -100,11 +100,11 @@ assert image.save(sys.argv[2], 'ICO')
     Get-ChildItem -LiteralPath (Join-Path $bundle '_internal') -Recurse -File |
         Where-Object { $_.Name -match $systemRuntime } |
         ForEach-Object { Remove-Item -LiteralPath $_.FullName }
-    [IO.File]::WriteAllText("$bundle\Open the private pilot.txt", @"
-COUNTER Mobile Phase 04 - private synthetic pilot
-Extract this entire folder, then open COUNTER-Mobile-Private.exe.
-Go to Settings > Desktop Link to pair the private Android development app.
-A separate local synthetic store is created. Keep it separate from installed billing data.
+    [IO.File]::WriteAllText("$bundle\Getting started.txt", @"
+$($manifest.productName) — GST Billing Studio
+Extract the entire folder, then open the application.
+Go to Settings > Desktop Link to connect your Android application.
+Keep existing billing data and verified recovery copies. Tax invoice issuance requires business approval.
 "@, [Text.UTF8Encoding]::new($false))
     if ($InstallerOnly) { Write-Output "Verified private bundle: $bundle"; return }
     $zip = Join-Path $Output 'COUNTER-Mobile-Phase02-Windows-Private.zip'

@@ -8,7 +8,7 @@
   #define EditionName "COUNTER Mobile Private"
 #endif
 #ifndef EditionVersion
-  #define EditionVersion "1.0.0-rc8"
+  #define EditionVersion "1.0.0-rc9"
 #endif
 #ifndef EditionMutex
   #define EditionMutex "COUNTER-037-Private"
@@ -22,12 +22,12 @@
 
 [Setup]
 AppId={{78AAB6A0-CF3D-472B-AB11-006A92C03703}
-AppName={#EditionName} - COUNTER Mobile
+AppName={#EditionName}
 AppVersion={#EditionVersion}
-VersionInfoVersion=1.0.0.8
-AppPublisher=COUNTER Mobile
+VersionInfoVersion=1.0.0.9
+AppPublisher=COUNTER-037
 DefaultDirName={#DefaultInstallDir}
-DefaultGroupName=COUNTER Mobile Phase02 Pilot
+DefaultGroupName={#EditionName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
@@ -46,7 +46,8 @@ RestartApplications=no
 Source: "{#PilotFiles}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\COUNTER Mobile Phase02 Pilot"; Filename: "{app}\COUNTER-Mobile-Private.exe"; WorkingDir: "{app}"
+Name: "{autoprograms}\{#EditionName}"; Filename: "{app}\COUNTER-Mobile-Private.exe"; WorkingDir: "{app}"
+Name: "{autodesktop}\{#EditionName}"; Filename: "{app}\COUNTER-Mobile-Private.exe"; WorkingDir: "{app}"
 
 [Run]
 Filename: "{app}\COUNTER-Mobile-Private.exe"; Description: "Open {#EditionName}"; Flags: postinstall nowait skipifsilent runasoriginaluser

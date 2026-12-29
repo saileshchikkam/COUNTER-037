@@ -16,3 +16,9 @@ Soft Precision navigation and billing refinements, saved drafts, compact custome
 ## 1.0.0-rc4 — published Windows prerelease
 
 Installation and recovery corrections, local billing, invoice archive and Excel reporting. See [RC4 release notes](docs/windows-rc4-release-notes.md).
+
+## 1.0.0-rc9 (Phase 08 qualification)
+
+- Separate ordinary application branding from genuine production invoice approval; practice documents retain explicit markings.
+- Add official public stable release discovery, signed metadata validation and recovery-aware update checks.
+- License public source under MIT. Preserve edition isolation and the existing financial safety gates.

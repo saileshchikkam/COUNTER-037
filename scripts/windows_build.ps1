@@ -33,7 +33,16 @@ try {
     $version = Join-Path $Project 'scripts\windows_version.txt'
     $editionJson = Join-Path $OutputDirectory 'edition.json'
     Copy-Item -LiteralPath (Join-Path $Project 'editions\public.json') -Destination $editionJson
-    $brandAssets = @('--add-data', "$($mark):web", '--add-data', "$($editionJson):.")
+    $releaseTrust = Join-Path $Project 'mobile\phase01a\app\android\app\src\public\assets\public-update.json'
+    if (!(Test-Path -LiteralPath $releaseTrust -PathType Leaf)) { throw 'The public release verification configuration is missing.' }
+    $verificationOnly = Get-Content -LiteralPath $releaseTrust -Raw | ConvertFrom-Json -AsHashtable
+    if ($verificationOnly.Count -ne 2 -or $verificationOnly.origin -ne 'https://github.com' -or !$verificationOnly.publicKey) {
+        throw 'Only the official GitHub origin and public verification key may be packaged.'
+    }
+    $publicUpdate = Join-Path $OutputDirectory 'counter-mobile-public.json'
+    Copy-Item -LiteralPath $releaseTrust -Destination $publicUpdate
+    $brandAssets = @('--add-data', "$($mark):web", '--add-data', "$($editionJson):.",
+        '--add-data', "$($publicUpdate):.", '--add-data', "$Project/LICENSE:licenses")
     $defines = @('/DEditionVersion=' + $versionTag)
     if ($InstallDir) {
         $defines += ("/DDefaultInstallDir=$InstallDir")

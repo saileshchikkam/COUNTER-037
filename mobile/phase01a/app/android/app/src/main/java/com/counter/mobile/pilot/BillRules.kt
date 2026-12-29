@@ -128,11 +128,11 @@ internal object BillRules {
         val supply = clean(input, "supply", 2)
         require(supply in states) { "Select a place of supply." }
         require(!input.optBoolean("reverse") && !input.has("correction_of")) {
-            "This pilot issues ordinary domestic goods invoices."
+            "This billing workflow supports ordinary domestic goods."
         }
         val transaction = input.optString("transaction")
         require(transaction.isEmpty() || transaction == "ordinary-domestic-goods") {
-            "This pilot issues ordinary domestic goods invoices."
+            "This billing workflow supports ordinary domestic goods."
         }
         val interstate = supply != profile.getString("state")
         require(interstate || profile.getString("state") !in setOf("04","26","31","35","38")) {

@@ -43,12 +43,34 @@ class UpdateSafety(TestCase):
     def verify(self, raw):
         return verified_release(raw, self.key.public_key(), 'windows', 3, 26100, current='0.4.0-dev')
 
-    def test_candidate_version_order_and_stable_exclusion(self):
+    def test_candidate_and_stable_version_order(self):
         from counter.private_update import version
         self.assertLess(version('0.6.3-dev'), version('1.0.0-rc5'))
         self.assertLess(version('1.0.0-rc5'), version('1.0.0-rc6'))
+        self.assertLess(version('1.0.0-rc8'), version('1.0.0'))
+        self.assertLess(version('1.0.0'), version('1.0.1-dev'))
         with self.assertRaises(BillingError):
-            version('1.0.0')
+            version('1.0.0-unknown')
+
+    def test_public_github_asset_discovery_requires_stable_exact_identity(self):
+        from counter.public_update import parse_latest, RELEASES
+        def asset(name, size=100):
+            return dict(name=name, size=size, digest='sha256:'+'a'*64,
+                        browser_download_url=RELEASES+'/download/v1.0.0/'+name)
+        release=dict(tag_name='v1.0.0', draft=False, prerelease=False, body='Fixture notes',
+                     assets=[asset('COUNTER-037-Setup-1.0.0-x64.exe'), asset('COUNTER-037-1.0.0.apk'),
+                             asset('COUNTER-037-release.json')])
+        self.assertEqual(parse_latest(json.dumps(release).encode(),'windows')['version'],'1.0.0')
+        self.assertEqual(parse_latest(json.dumps(release).encode(),'android')['package']['file'],'COUNTER-037-1.0.0.apk')
+        for bad in (
+            dict(release, prerelease=True),
+            dict(release, tag_name='v1.0.0-rc9'),
+            dict(release, assets=[dict(release['assets'][0], browser_download_url='https://example.invalid/file')]),
+            dict(release, assets=[dict(release['assets'][0], digest=None)]),
+            dict(release, assets=[release['assets'][0],release['assets'][0]]),
+        ):
+            with self.assertRaises(BillingError):
+                parse_latest(json.dumps(bad).encode(),'windows')
 
     def test_signed_scope_and_downgrade(self):
         self.assertEqual(self.verify(self.signed()), self.release)

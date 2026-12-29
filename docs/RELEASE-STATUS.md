@@ -1,21 +1,18 @@
 # Release status and known limitations
 
-The published public release remains Windows 1.0.0-rc4 (prerelease). Phase 07 work has advanced locally to the `1.0.0-rc8` qualification checkpoint (`versionCode 9` Public, `versionCode 21` Private); it is not a published stable build.
+The published public binary release remains Windows 1.0.0-rc4 (prerelease). Phase 08 source prepares 1.0.0-rc9 for qualification; stable V1.0.0 is withheld. Public source uses MIT; private overlays and records remain restricted.
 
 ## Operating model
 
-The owner retains a consecutive shared series. An authenticated, verified holder may issue offline, while the other device retains drafts and requests a transfer upon reconnecting. Two independently issuing devices cannot safely share this sequence. An independent series would require approved business configuration, exclusive series allocation, secure retirement and reconciliation.
+The linked product uses one shared consecutive financial-year series and one authenticated active holder. The other device saves drafts and may request a signed handover while connected. Independent offline standalone technical qualification is supported subject to explicit reviewed business activation. Linked production issuance remains unqualified. Full device-image rollback resistance and stale shared-authority recovery remain unresolved; never activate a restored older ledger or bypass the trusted reconciliation requirements.
 
-The Windows production store uses an explicit reviewed approval policy and activation. The default policy has no approved businesses. Its synthetic qualification test exercises the production renderer with an isolated approved fixture and checks that the resulting original lacks the test marking. Android now has a separate gated standalone production ledger and renderer. Isolated qualification uses a synthetic reviewed scope, confirms recipient designation and rejects candidate/production mixing. The actual reviewed policy remains empty. Linked protocol v2 remains synthetic-only; the linked production model is not qualified. See [production configuration](PRODUCTION-CONFIGURATION.md).
+Ordinary application branding is independent of production approval. Practice transactions are marked explicitly; isolated approved-scope production originals have been technically verified without practice markings. The actual policy remains empty pending professional review. Approval for each business is separate from software distribution.
 
-## Release gates
+## Distribution and safety
 
-- Statutory and owner/accountant approval is pending. There is no claim of government certification.
-- Full device-image rollback resistance and stale shared-authority recovery remain unresolved. Do not restore an older active numbering database or transfer issuance authority to a replacement without supervised verification.
-- On Windows, use protected account-specific data folders and applicable encryption at rest. A second partition on the same disk is insufficient protection against hardware failure.
-- Public Android must retain its dedicated release signing certificate after migration. Windows installers remain unsigned until a legitimate Authenticode certificate and timestamping are available.
-- Actual physical printer, common-router networking and independent hardware backup require equipment. Local hotspot and virtual/isolated tests do not establish those particular results.
-- Public GitHub Releases may be used for manually downloaded candidate updates after checking their checksum and provenance. A trusted automatic update configuration is a separate qualification step. Private artifacts and credentials are excluded from public distribution.
-- Preserve original PDFs, draft and catalog data, and trusted identity. Do not automatically merge separate histories or convert historical test documents into genuine invoices.
+- Public stable updates are discovered from the official GitHub repository using authenticated release metadata signatures and SHA-256 verification. Android retains its existing platform signing identity; Windows installation requires a verified publisher for in-app updates. No authorized Authenticode publisher credential is currently available. The public release-signing key is distinct from package signing certificates.
+- Private distribution uses verified restricted/manual delivery or the existing restricted signed channel when configured. Keep private assets, data, credentials, keys and screenshots outside public Git.
+- Protected account-specific Windows data folders and local recovery are supported. Encryption at rest, independent hardware backups, separate-router networking and physical printing require deployment or equipment verification. A second partition on the same SSD is not independent backup hardware.
+- Preserve original PDFs, saved drafts, catalog data and trusted identities. Never convert historical practice documents into genuine tax invoices. Genuine issue requires approved business-specific scope and applicable accountant review.
 
-See the [GST qualification checklist](PRODUCTION-CHECKLIST.md), [security reporting](../SECURITY.md), and [third-party notices](windows-third-party-notices.md).
+See the [GST qualification checklist](PRODUCTION-CHECKLIST.md), [security reporting](../SECURITY.md), [backup and recovery](BACKUP-RECOVERY.md) and [third-party notices](windows-third-party-notices.md).

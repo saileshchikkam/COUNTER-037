@@ -428,7 +428,7 @@ type SoftwareUpdateState = {
   notes?: string; bytes?: number; progress?: number; message?: string; signedPublisher?: boolean;
   edition?: string; channel?: string;
 };
-function SoftwareUpdatesPanel({ edition }: { edition?: import('./billing').EditionInfo }) {
+function SoftwareUpdatesPanel({ edition, mobileLink }: { edition?: import('./billing').EditionInfo; mobileLink?: boolean }) {
   const [updates, setUpdates] = useState<SoftwareUpdateState>();
   const previousUpdate = useRef('');
   const [access, setAccess] = useState('');
@@ -472,34 +472,36 @@ function SoftwareUpdatesPanel({ edition }: { edition?: import('./billing').Editi
       <div className="sp-card-header">
         <h3>Application updates</h3>
         <span className={'sp-badge ' + (updates?.configured ? 'sp-badge-connected' : 'sp-badge-waiting')}>
-          {updates?.configured ? ({ idle: 'Ready to check', checking: 'Checking', current: 'Up to date', available: 'Update available', downloading: 'Downloading', ready: 'Ready to install', error: 'Unable to check' }[updates.state] ?? updates.state) : 'Service unavailable'}
+          {updates?.configured ? ({ idle: 'Ready to check', checking: 'Checking', current: 'Up to date', available: 'Update available', manual: 'Manual update available', downloading: 'Downloading', ready: 'Ready to install', error: 'Unable to check' }[updates.state] ?? updates.state) : 'Service unavailable'}
         </span>
       </div>
       <dl className="sp-kv-grid">
-        <div><dt>Installed version</dt><dd className="sp-mono">{updates?.version ?? edition?.version ?? '0.6.2-dev'}</dd></div>
-        <div><dt>Update channel</dt><dd>{isPrivate ? 'Private pilot (signed)' : 'Public channel (signed)'}</dd></div>
+        <div><dt>Installed version</dt><dd className="sp-mono">{updates?.version ?? edition?.version ?? '—'}</dd></div>
+        <div><dt>Update channel</dt><dd>{isPrivate ? 'Restricted updates' : 'Public releases'}</dd></div>
         <div><dt>Availability</dt><dd>{updates?.latest ? `Version ${updates.latest} (${Math.ceil((updates.bytes ?? 0) / 1048576)} MB)` : updates?.configured ? (updates.state === 'current' ? 'Up to date' : 'Check to verify') : 'Service not configured'}</dd></div>
         <div><dt>Last successful check</dt><dd>{updates?.checked ? new Date(updates.checked).toLocaleString() : 'Not checked'}</dd></div>
       </dl>
       {!updates?.configured ? (
         <p className="quiet-text">Remote update delivery is not configured on this installation. Verified local installers remain supported.</p>
       ) : <div className="sp-action-row">
-        <Field label="Temporary update access" type="password" value={access} onValue={setAccess} />
-        <Button kind="outlined" disabled={!access || busy || operation.busy} onClick={() => check('check')}>Check for updates</Button>
+        {isPrivate&&<Field label="Temporary update access" type="password" value={access} onValue={setAccess} />}
+        <Button kind="outlined" disabled={(isPrivate&&!access) || busy || operation.busy} onClick={() => check('check')}>Check for updates</Button>
+        {!isPrivate&&<Button onClick={() => window.location.assign('/desktop-command/public-releases')}>Official releases</Button>}
       </div>}
       {updates?.notes && <p className="quiet-text">{updates.notes}</p>}
+      {updates?.state === 'manual' && <p role="status" className="quiet-text">{updates.message}</p>}
       {updates?.state === 'available' && <div className="sp-action-row">
-        <Button kind="filled" disabled={!access || operation.busy} onClick={() => check('download')}>Download update</Button>
+        <Button kind="filled" disabled={(isPrivate&&!access) || operation.busy} onClick={() => check('download')}>Download update</Button>
       </div>}
       {updates?.state === 'downloading' && <progress aria-label="Downloading update" value={updates.progress ?? 0} max={updates.bytes || 1} />}
       {updates?.state === 'ready' && <div className="sp-action-row">
-        {!updates.signedPublisher && <p className="quiet-text">The development installer has a verified release manifest. Windows may ask you to review its publisher.</p>}
+        {!updates.signedPublisher && <p className="quiet-text">The installer has verified release information. Windows may ask you to review its publisher.</p>}
         <Button kind="filled" onClick={() => { window.location.href = '/desktop-command/update'; }}>Install update</Button>
       </div>}
       {updates?.message && <p role="status" className="sp-notice">{updates.message}</p>}
     </div>
 
-    <div className="sp-card">
+    {mobileLink&&<><div className="sp-card">
       <h3>Recovery</h3>
       <p className="quiet-text">Create a verified recovery snapshot before replacing a paired phone. A backup alone cannot activate a replacement phone without reconciliation.</p>
       <div className="sp-action-row">
@@ -519,7 +521,7 @@ function SoftwareUpdatesPanel({ edition }: { edition?: import('./billing').Editi
         {report && <Button kind="outlined" onClick={saveReport}>Save JSON report</Button>}
       </div>
       {report && <pre className="sp-pre">{JSON.stringify(report, null, 2)}</pre>}
-    </div>
+    </div></>}
 
     {operation.error && <p role="alert" className="field-error">{operation.error}</p>}
   </section>;
@@ -574,7 +576,9 @@ export function SettingsPage({ section, restore, profile, editProfile, activateP
       ['invoice', 'Invoice Settings', 'hash'], ['documents', 'Documents and Storage', 'save'], ['vault', 'Data Vault', 'save']]],
     settingsGroups[1],
     ['Support', [['updates', 'Software Updates', 'download'], ['about', 'About', 'info']]],
-  ] as const : settingsGroups;
+  ] as const : isDesktop()&&!edition?.isPrivate ? [
+    settingsGroups[0], settingsGroups[1], ['Support', [['updates', 'Software Updates', 'download'], ['about', 'About', 'info']]] as const,
+  ] : settingsGroups;
   const normalized = section === 'numbering' || section === 'printing' ? 'invoice' : section;
   const selected = groups.some(([, items]) => items.some(([id]) => id === normalized)) ? normalized : 'profile';
   const filenames = useResource<VaultData>('vault', '{}', selected === 'invoice');
@@ -623,7 +627,7 @@ export function SettingsPage({ section, restore, profile, editProfile, activateP
         <Button kind="outlined" onClick={editProfile}>Edit business</Button></header>
       <div className="sp-card">
         <h3>{profile.name || 'Business profile required'}</h3>
-        {!isProduction() && <p className="quiet-text">Development profile. Production billing requires verified business details and approval.</p>}
+        {!isProduction() && <p className="quiet-text">To issue tax invoices, complete business verification and approval.</p>}
         <dl className="profile-summary">
           {([['GSTIN', profile.gstin], ['Address', profile.address], ['Phone', profile.phone], ['Bank details', profile.bank], ['Terms', profile.terms]] as const)
             .filter(([, value]) => value).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
@@ -641,7 +645,7 @@ export function SettingsPage({ section, restore, profile, editProfile, activateP
       {mobileLink ? <LinkedInvoiceNumbering /> : <div className="sp-card"><InvoiceNumbering /></div>}
       {invoicePrefsBlock}
     </section>}
-    {selected === 'updates' && mobileLink && <SoftwareUpdatesPanel edition={edition} />}
+    {selected === 'updates' && <SoftwareUpdatesPanel edition={edition} mobileLink={mobileLink} />}
     {selected === 'vault' && <VaultPage restore={restore} navigate={navigate} />}
     {selected === 'appearance' && <section className="sp-page">
       <header className="sp-page-header"><h2>Appearance</h2></header>
@@ -685,11 +689,11 @@ export function SettingsPage({ section, restore, profile, editProfile, activateP
         <p className="sp-about-tagline">Every bill. Every detail.</p>
         <p className="quiet-text">Complex engineering. Simple billing.</p>
         <dl className="sp-kv-grid">
-          <div><dt>Version</dt><dd className="sp-mono">{edition?.version ?? '1.0.0-rc8'}</dd></div>
+          <div><dt>Version</dt><dd className="sp-mono">{edition?.version ?? '1.0.0-rc9'}</dd></div>
           <div><dt>Design system</dt><dd>Soft Precision</dd></div>
           <div><dt>Invoice template</dt><dd>GST Invoice v1.2 (A4)</dd></div>
           <div><dt>Architecture</dt><dd>Local-first</dd></div>
-          {!isProduction() && <div><dt>Environment</dt><dd>{mode() === 'candidate' ? 'Release candidate · synthetic test mode' : 'Development · production issuance disabled'}</dd></div>}
+          <div><dt>Tax invoicing</dt><dd>{isProduction() && productionStatus==='active' ? 'Active' : 'Approval pending'}</dd></div>
         </dl>
         <div className="sp-action-row">
           <Button kind="outlined" onClick={() => navigate('/settings#vault')}>View storage and backups</Button>

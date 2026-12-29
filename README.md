@@ -10,7 +10,7 @@ COUNTER-037 is a local-first billing workspace for creating invoices, reusing cu
 
 ## Release status
 
-The published public Windows release is [1.0.0-rc4](https://github.com/saileshchikkam/COUNTER-037/releases/tag/v1.0.0-rc4), a prerelease. The maintained source is based on 1.0.0-rc7 with subsequent Phase 07 reliability and storage work. Stable V1.0.0 and genuine production invoice issuance remain pending qualification. Use synthetic records during evaluation. See [release status and limitations](docs/RELEASE-STATUS.md).
+The published public Windows release is [1.0.0-rc4](https://github.com/saileshchikkam/COUNTER-037/releases/tag/v1.0.0-rc4), a prerelease. The maintained source is 1.0.0-rc9 with Phase 08 branding, update and qualification improvements. Stable V1.0.0 and genuine production invoice issuance remain pending qualification. Use synthetic records during evaluation. See [release status and limitations](docs/RELEASE-STATUS.md).
 
 ## Features and supported platforms
 
@@ -30,7 +30,7 @@ Both views use synthetic records.
 
 ## Install and start billing
 
-1. Download the applicable public artifact and checksum from [GitHub Releases](https://github.com/saileshchikkam/COUNTER-037/releases). The published RC4 installer is an unsigned candidate. Keep Windows protections enabled. No public Android stable artifact has been published.
+1. Download the applicable public artifact and checksum from [GitHub Releases](https://github.com/saileshchikkam/COUNTER-037/releases). The published RC4 installer is an unsigned candidate. Keep Windows protections enabled. No public Android stable artifact has been published. [Direct RC4 Windows download](https://github.com/saileshchikkam/COUNTER-037/releases/download/v1.0.0-rc4/COUNTER-037-Setup-v1.0.0-rc4-x64.exe).
 2. Compare the file SHA-256 with the published manifest. On Windows, run Setup and choose Fresh installation, Reconnect existing business data, or Restore from a verified backup. Keep application and data folders separate.
 3. Open COUNTER-037, configure a business profile for the supported environment, and create a draft in Billing Studio. Review tax treatment, customer details, quantities and the preview before finalizing.
 4. For standalone Android evaluation, choose standalone setup and configure the profile. For linked use, open Settings → Desktop Link on Windows and display its pairing QR. On Android, open Desktop Link and scan the correct edition's QR.
@@ -54,4 +54,22 @@ React, TypeScript, Vite and Material Web provide the Windows UI. Python, SQLite,
 
 See [engineering notes](docs/engineering.md), [changelog](CHANGELOG.md) and [GST production qualification checklist](docs/PRODUCTION-CHECKLIST.md). Use the existing application paths and synthetic development stores.
 
-Windows requires the [Microsoft Visual C++ v14 Redistributable (x64)](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). Project licensing is awaiting the owner's final choice. See [license status](LICENSE.md) and [third-party notices](docs/windows-third-party-notices.md).
+Windows requires the [Microsoft Visual C++ v14 Redistributable (x64)](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). The public source is licensed under the [MIT License](LICENSE). Third-party components retain their own licenses. See [notices](docs/windows-third-party-notices.md).
+
+
+## Architecture
+
+```mermaid
+flowchart LR
+  W[Windows Billing Studio] --> WL[Local SQLite ledger and original PDF archive]
+  A[Android Billing Studio] --> AL[Local protected ledger and original PDF archive]
+  WL <-->|Authenticated Desktop Link| AL
+  WL --> E[Excel reports and recovery copies]
+  AL --> S[PDF export and encrypted recovery copies]
+```
+
+Windows and Android can evaluate billing offline. A linked shared series has exactly one current holder; the other device saves drafts and may request a verified handover while connected. Production standalone configuration is approval-gated independently from the normal application branding. The linked production protocol remains unqualified.
+
+## Author
+
+[Sailesh Chikkam](https://github.com/saileshchikkam) — COUNTER-037.

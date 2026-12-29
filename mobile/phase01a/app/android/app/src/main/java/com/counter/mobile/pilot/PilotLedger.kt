@@ -132,7 +132,7 @@ internal class PilotLedger(
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        check(oldVersion in 1..3 && newVersion == 4) { "Unrecognized pilot database. Preserve the files for explicit recovery." }
+        check(oldVersion in 1..3 && newVersion == 4) { "Unrecognized billing database. Preserve the files for recovery." }
         if (oldVersion < 3) {
             if (oldVersion == 1) createBillingTables(db)
             createLibraryTables(db)
@@ -257,6 +257,18 @@ internal class PilotLedger(
         validateFence(db, local)
         return db.rawQuery("SELECT id FROM invoices WHERE json_extract(record,'$.billing')=2 ORDER BY cursor", null)
             .use { rows -> buildList { while (rows.moveToNext()) add(rows.getString(0)) } }
+    }
+
+    fun recordPortableUpdateRecovery(summary: JSONObject) = write { db ->
+        val local = requireState(db)
+        check(!productionMode && standaloneAuthority(db, local)) { "Standalone update recovery requires a practice ledger." }
+        val (cursor, head) = validateFence(db, local)
+        check(summary.getString("environment") == "candidate" && summary.getLong("receipts") == cursor &&
+            summary.getString("ledgerHash") == head && summary.getString("stateHash") == portableStateHash(db)) {
+            "The verified recovery copy is no longer current."
+        }
+        writeValue(db, "portable-update-recovery", JSONObject().put("stateHash", summary.getString("stateHash"))
+            .put("checked", Instant.now().toString()).toString())
     }
 
     fun recoverySnapshot(destination: java.io.File) {
@@ -437,7 +449,7 @@ internal class PilotLedger(
         validateFence(db, local)
         val reading = trustedReading(reply, local)
         val seed = reply.getLong("seed")
-        check(seed == 1L || seed == 6L || seed == 235L) { "Unsupported synthetic fixture." }
+        check(seed == 1L || seed == 6L || seed == 235L) { "The numbering configuration could not be verified." }
         val auth = reply.optJSONObject("authority")
         val holder = auth?.optString("holder", "phone")?.takeIf { it in setOf("desktop", "phone") } ?: "desktop"
         val rev = auth?.optLong("revision", 1L) ?: 1L
@@ -1091,8 +1103,16 @@ internal class PilotLedger(
         if(BuildConfig.EDITION_ID == "public" && (local == null || (!local.enrollment.ready && local.enrollment.endpoint.pin.isEmpty()))) {
             val receipts = db.rawQuery("SELECT COUNT(*) FROM invoices", null).use { it.moveToFirst(); it.getLong(0) }
             val outstanding = db.rawQuery("SELECT COUNT(*) FROM local_intent", null).use { it.moveToFirst(); it.getLong(0) }
-            check(receipts == 0L && outstanding == 0L) {
-                "Standalone financial history requires a verified recovery checkpoint before installing an update."
+            check(!productionMode) { "Use the separately approved production deployment update procedure." }
+            val drafts = db.rawQuery("SELECT count(*) FROM mobile_billing WHERE $meaningfulDraft", null).use { it.moveToFirst(); it.getLong(0) }
+            val catalog = db.rawQuery("SELECT count(*) FROM mobile_catalog", null).use { it.moveToFirst(); it.getLong(0) }
+            if (receipts != 0L || outstanding != 0L || drafts != 0L || catalog != 0L || saved(db, "business-profile") != null) {
+                val proof = saved(db, "portable-update-recovery")?.let(::JSONObject)
+                check(local != null && standaloneAuthority(db, local) && proof != null &&
+                    proof.optString("stateHash") == portableStateHash(db) &&
+                    (Instant.now().epochSecond - Instant.parse(proof.getString("checked")).epochSecond) in 0..600) {
+                    "Save and verify a current recovery copy in Documents and Storage before installing an update."
+                }
             }
             if(local != null) validateFence(db, local)
             check(db.rawQuery("PRAGMA quick_check", null).use { it.moveToFirst(); it.getString(0) } == "ok") {

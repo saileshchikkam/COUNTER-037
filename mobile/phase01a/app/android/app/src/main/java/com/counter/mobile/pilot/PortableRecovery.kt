@@ -25,6 +25,34 @@ import org.json.JSONObject
  * Encrypted portable standalone recovery copy. Inspection never installs the ledger
  * or imports an issuance grant. Android Keystore private keys stay on the device.
  */
+internal fun portableStateHash(db: SQLiteDatabase): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    val queries = listOf(
+        "SELECT * FROM authority ORDER BY id",
+        "SELECT * FROM authority_state ORDER BY id",
+        "SELECT * FROM fiscal ORDER BY year",
+        "SELECT * FROM invoices ORDER BY cursor",
+        "SELECT * FROM local_intent ORDER BY id",
+        "SELECT * FROM retained_drafts ORDER BY uuid",
+        "SELECT * FROM mobile_catalog ORDER BY kind,id",
+        "SELECT * FROM mobile_archive ORDER BY id",
+        "SELECT * FROM mobile_conflicts ORDER BY id",
+        "SELECT key,value FROM mobile_billing WHERE key<>'portable-update-recovery' ORDER BY key",
+    )
+    for (query in queries) {
+        digest.update(query.toByteArray(Charsets.UTF_8))
+        db.rawQuery(query, null).use { rows ->
+            while (rows.moveToNext()) {
+                val values = org.json.JSONArray()
+                for (i in 0 until rows.columnCount) values.put(if (rows.isNull(i)) JSONObject.NULL else rows.getString(i))
+                digest.update(values.toString().toByteArray(Charsets.UTF_8))
+                digest.update(0.toByte())
+            }
+        }
+    }
+    return com.counter.mobile.link.Probe.hex(digest.digest())
+}
+
 internal class PortableRecovery(private val context: Context) {
     private val magic = "COUNTER-RECOVERY-1".toByteArray(Charsets.US_ASCII)
     private val random = SecureRandom()
@@ -263,6 +291,7 @@ internal class PortableRecovery(private val context: Context) {
             }
             check(names == required + "ledger.sqlite3") { "Recovery copy contains missing or unexpected originals." }
             JSONObject().put("receipts", cursor).put("originals", originals).put("ledgerHash", previous)
+                .put("stateHash", portableStateHash(db))
                 .put("environment", if (production) "production" else "candidate").put("authorityRestored", false)
         }
 }
