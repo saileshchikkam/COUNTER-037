@@ -23,7 +23,7 @@ Create invoices offline, keep the original PDFs on your devices and review sales
 
 ## From the family counter
 
-My family used to write GST invoices by hand. A returning customer meant writing the same details again. At the end of the month, the bills had to be tallied a second time.
+My father used to write GST invoices by hand. A returning customer meant writing the same details again. At the end of the month, the bills had to be tallied a second time.
 
 I built COUNTER-037 so that entering a sale once would also produce the customer’s PDF, a searchable record and a line in the sales report. The phone can take over when the laptop is away. Everyday billing works without a cloud account.
 
