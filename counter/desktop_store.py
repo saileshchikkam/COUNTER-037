@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import os
 import sqlite3
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import winreg
@@ -136,6 +137,57 @@ def register(root, mode=CANDIDATE):
     install_store(root, 'reconnect' if reconnect else 'fresh', mode=mode)
 
 
+def _current_user_sid():
+    advapi = ctypes.WinDLL('advapi32', use_last_error=True)
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.GetCurrentProcess.restype = ctypes.c_void_p
+    advapi.OpenProcessToken.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p)]
+    advapi.GetTokenInformation.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32)]
+    advapi.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_wchar_p)]
+    kernel.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+    token = ctypes.c_void_p()
+    require(advapi.OpenProcessToken(kernel.GetCurrentProcess(), 0x0008, ctypes.byref(token)),
+            'Could not read the current Windows account identity.')
+    try:
+        needed = ctypes.c_uint32()
+        advapi.GetTokenInformation(token, 1, None, 0, ctypes.byref(needed))
+        require(needed.value >= 8, 'Could not query the current Windows account identity.')
+        buf = ctypes.create_string_buffer(needed.value)
+        require(advapi.GetTokenInformation(token, 1, buf, needed.value, ctypes.byref(needed)),
+                'Could not read the current Windows account SID.')
+        sid_ptr = ctypes.c_void_p.from_buffer_copy(buf.raw[:ctypes.sizeof(ctypes.c_void_p)])
+        sid_str = ctypes.c_wchar_p()
+        require(advapi.ConvertSidToStringSidW(sid_ptr, ctypes.byref(sid_str)),
+                'Could not format the current Windows account SID.')
+        try:
+            return sid_str.value
+        finally:
+            kernel.LocalFree(sid_str)
+    finally:
+        kernel.CloseHandle(token)
+
+
+def protect_directory(root):
+    """Restrict Windows store folders to SYSTEM, Administrators, and the signed-in user."""
+    if sys.platform != 'win32':
+        return
+    user_sid = _current_user_sid()
+    flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+    result = subprocess.run(
+        ['icacls', str(root), '/inheritance:r', '/grant:r',
+         '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F', f'*{user_sid}:(OI)(CI)F', '/Q'],
+        capture_output=True, text=True, creationflags=flags,
+    )
+    require(result.returncode == 0, 'Could not apply account-only permissions to the data folder.')
+    if any(Path(root).iterdir()):
+        reset = subprocess.run(
+            ['icacls', str(Path(root) / '*'), '/reset', '/T', '/C', '/Q'],
+            capture_output=True, text=True, creationflags=flags,
+        )
+        require(reset.returncode == 0, 'Could not propagate account-only permissions to existing store files.')
+
+
 def install_store(root, action, *, mode=CANDIDATE, backup=None):
     """Prepare an isolated store and switch registration only after validation."""
     validate_root(root, Path(sys.executable).parent)
@@ -148,6 +200,7 @@ def install_store(root, action, *, mode=CANDIDATE, backup=None):
                 'Choose a folder separate from the registered data locations.')
     if action == 'reconnect':
         prepare_upgrade(root, mode, legacy=mode == CANDIDATE and root == previous and edition_id() != 'public')
+        protect_directory(root)
     else:
         require(root != previous, 'Choose a new folder for a fresh or restored store.')
         require(not root.exists() or (root.is_dir() and not any(root.iterdir())),
@@ -183,5 +236,6 @@ def install_store(root, action, *, mode=CANDIDATE, backup=None):
             # On Windows rename refuses to replace an existing destination.
             (staging / 'Store').rename(root / 'Store')
             Documents(root).ensure()
+            protect_directory(root)
     with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, store_key(mode), 0, winreg.KEY_SET_VALUE | ACCESS) as key:
         winreg.SetValueEx(key, VALUE, 0, winreg.REG_SZ, str(root))

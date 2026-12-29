@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 
 from counter.branding import edition_name
 from counter.domain import require
-from counter.desktop_store import upgrade_guard
+from counter.desktop_store import protect_directory, upgrade_guard
 from counter.edition import edition_config, windows_config
 from counter.operating import CANDIDATE
 from counter.web import DIST, open_environment, serve
@@ -31,6 +31,7 @@ def guarded_root(root):
     if root.exists() and not marker.is_file():
         require(not any(root.iterdir()), 'Choose an empty pilot folder. Existing stores must remain separate.')
     root.mkdir(parents=True, exist_ok=True)
+    protect_directory(root)
     if not marker.exists():
         marker.write_text('Synthetic pilot only\n', encoding='ascii')
     return root

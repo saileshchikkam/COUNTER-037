@@ -98,6 +98,27 @@ class DesktopLifecycleTests(unittest.TestCase):
                 download.setDownloadFileName.assert_called_once_with(target.name)
                 download.accept.assert_called_once()
 
+    def test_windows_data_folder_protection_strips_inherited_broad_access(self):
+        if os.name != 'nt':
+            self.skipTest('Windows ACL restriction test requires Windows.')
+        import subprocess
+        from counter.desktop_store import protect_directory
+        with TemporaryDirectory() as work:
+            root = Path(work).resolve() / 'StoreRoot'
+            (root / 'Store').mkdir(parents=True)
+            (root / 'Store' / 'sample.txt').write_text('ok', encoding='ascii')
+            protect_directory(root)
+            self.assertEqual((root / 'Store' / 'sample.txt').read_text(encoding='ascii'), 'ok')
+            (root / 'Store' / 'sample.txt').write_text('updated', encoding='ascii')
+            acl = subprocess.run(['icacls', str(root)], capture_output=True, text=True, check=True).stdout
+            child_acl = subprocess.run(['icacls', str(root / 'Store' / 'sample.txt')],
+                                       capture_output=True, text=True, check=True).stdout
+            self.assertNotIn('Authenticated Users', acl)
+            self.assertNotIn('BUILTIN\\Users', acl)
+            self.assertNotIn('(I)', acl)
+            self.assertNotIn('Authenticated Users', child_acl)
+            self.assertNotIn('BUILTIN\\Users', child_acl)
+
 
 class WebTests(unittest.TestCase):
     @classmethod

@@ -1,6 +1,6 @@
 # Release status and known limitations
 
-The published public release remains Windows 1.0.0-rc4 (prerelease). Phase 07 work is being maintained locally against the RC7 source baseline; it is not a published stable build.
+The published public release remains Windows 1.0.0-rc4 (prerelease). Phase 07 work has advanced locally to the `1.0.0-rc8` qualification checkpoint (`versionCode 9` Public, `versionCode 21` Private); it is not a published stable build.
 
 ## Operating model
 
