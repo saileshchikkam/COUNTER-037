@@ -22,11 +22,13 @@ The published public Windows release is [1.0.0-rc4](https://github.com/saileshch
 
 ## Screenshots
 
-Both views use synthetic records.
+Windows views use synthetic records. The Android view shows the actual clean first-run application on a physical handset.
 
 ![Billing Studio in light mode](docs/images/billing-studio-light.png)
 
 ![Billing Studio in dark mode](docs/images/billing-studio-dark.png)
+
+![Android Home — clean first run](docs/images/android-home-rc9.png)
 
 ## Install and start billing
 
@@ -51,6 +53,8 @@ Use Windows Data Vault for linked recovery. Portable recovery inspection never r
 ## Development
 
 React, TypeScript, Vite and Material Web provide the Windows UI. Python, SQLite, PySide6 and Qt WebEngine provide the local desktop runtime. Android uses React Native and native Kotlin financial, ledger, PDF and networking components. PyInstaller and Inno Setup bundle Windows.
+
+Platform source: [Windows desktop UI](web), [Windows runtime](counter), [Android application](mobile/phase01a/app), and [shared verification](tests).
 
 See [engineering notes](docs/engineering.md), [changelog](CHANGELOG.md) and [GST production qualification checklist](docs/PRODUCTION-CHECKLIST.md). Use the existing application paths and synthetic development stores.
 
