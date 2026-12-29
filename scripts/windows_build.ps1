@@ -35,8 +35,8 @@ try {
     Copy-Item -LiteralPath (Join-Path $Project 'editions\public.json') -Destination $editionJson
     $releaseTrust = Join-Path $Project 'mobile\phase01a\app\android\app\src\public\assets\public-update.json'
     if (!(Test-Path -LiteralPath $releaseTrust -PathType Leaf)) { throw 'The public release verification configuration is missing.' }
-    $verificationOnly = Get-Content -LiteralPath $releaseTrust -Raw | ConvertFrom-Json -AsHashtable
-    if ($verificationOnly.Count -ne 2 -or $verificationOnly.origin -ne 'https://github.com' -or !$verificationOnly.publicKey) {
+    $verificationOnly = Get-Content -LiteralPath $releaseTrust -Raw | ConvertFrom-Json
+    if (@($verificationOnly.PSObject.Properties).Count -ne 2 -or $verificationOnly.origin -ne 'https://github.com' -or !$verificationOnly.publicKey) {
         throw 'Only the official GitHub origin and public verification key may be packaged.'
     }
     $publicUpdate = Join-Path $OutputDirectory 'counter-mobile-public.json'

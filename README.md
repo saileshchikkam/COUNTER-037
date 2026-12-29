@@ -6,23 +6,24 @@
 
 Complex engineering. Simple billing.
 
-COUNTER-037 is a local-first billing workspace for creating invoices, reusing customer and product information, preserving original PDF documents and reviewing sales. The Soft Precision interface brings billing, the invoice book and settings together across the two platforms.
+COUNTER-037 is a local-first GST billing workspace for creating invoices, reusing customer and product libraries, preserving immutable original PDF documents, exporting Excel sales reports, and optionally synchronizing between Windows and Android over an authenticated local connection.
 
 ## Release status
 
-The published public Windows release is [1.0.0-rc4](https://github.com/saileshchikkam/COUNTER-037/releases/tag/v1.0.0-rc4), a prerelease. The maintained source is 1.0.0-rc9 with Phase 08 branding, update and qualification improvements. Stable V1.0.0 and genuine production invoice issuance remain pending qualification. Use synthetic records during evaluation. See [release status and limitations](docs/RELEASE-STATUS.md).
+The current stable public software release is **[v1.0.0](https://github.com/saileshchikkam/COUNTER-037/releases/tag/v1.0.0)** (`COUNTER-037-Setup-1.0.0-x64.exe` and `COUNTER-037-1.0.0.apk`). See [V1.0.0 release notes](docs/COUNTER-037-V1.0.0-RELEASE-NOTES.md), [release status and known limitations](docs/RELEASE-STATUS.md), and the [Phase 09 acceptance matrix](docs/audits/COUNTER-MOBILE-PHASE09.md).
+
+Genuine production tax invoice issuance remains business-specific and requires owner and accountant approval before configuring an authorized production policy (`PRODUCTION-CHECKLIST.md`). Out of the box, the application operates cleanly in practice/evaluation mode with explicit practice markings.
 
 ## Features and supported platforms
 
-- Windows 10 22H2 or Windows 11 x64, with the supported Microsoft Visual C++ v14 x64 runtime. Android 14 and later, ARM64 or x86_64 for the candidate builds.
-- Saved drafts, product and customer libraries, invoice history and GST-inclusive calculations for the supported 5% and 18% ordinary domestic goods workflows.
-- A4 invoice originals, export, PDF viewing and native print/share actions where the platform supports them.
-- Excel sales reports, verified document archives and recovery copies.
-- Standalone local billing or optional authenticated Desktop Link on compatible editions.
+- **Platforms**: Windows 10 22H2 or Windows 11 (`x64`, requires Microsoft Visual C++ v14 x64 Redistributable) and Android 14+ (`API 34+`, `ARM64` & `x86_64`).
+- **Offline-first billing**: Billing Studio with live A4 preview, inclusive Selling Price calculation (`5%` and `18%` GST rules, CGST+SGST / IGST place-of-supply handling), draft revision guards, customer/product libraries, Invoice Book, and Business Reports.
+- **Immutable PDF archival & exports**: Checksum-verified original PDFs stored inside the protected local store, customer-first readable copies (`Customer Name-Invoice Number-DD-MM-YYYY.pdf`, toggleable for privacy), Windows Save As / Android SAF folder picker, and typed XlsxWriter sales reports.
+- **Desktop Link (`protocolVersion: 2`)**: Pinned TLS 1.3 + ECDSA-signed local synchronization over LAN Wi-Fi or Android hotspot (no internet required), preserving one shared sequential financial-year invoice series (`001`, `002`, ...) with single-holder authority handover and `peer-rollback` detection.
 
 ## Screenshots
 
-Windows views use synthetic records. The Android view shows the actual clean first-run application on a physical handset.
+Windows views use synthetic records. The Android view shows the clean first-run application on a physical handset.
 
 ![Billing Studio in light mode](docs/images/billing-studio-light.png)
 
@@ -32,34 +33,34 @@ Windows views use synthetic records. The Android view shows the actual clean fir
 
 ## Install and start billing
 
-1. Download the applicable public artifact and checksum from [GitHub Releases](https://github.com/saileshchikkam/COUNTER-037/releases). The published RC4 installer is an unsigned candidate. Keep Windows protections enabled. No public Android stable artifact has been published. [Direct RC4 Windows download](https://github.com/saileshchikkam/COUNTER-037/releases/download/v1.0.0-rc4/COUNTER-037-Setup-v1.0.0-rc4-x64.exe).
-2. Compare the file SHA-256 with the published manifest. On Windows, run Setup and choose Fresh installation, Reconnect existing business data, or Restore from a verified backup. Keep application and data folders separate.
-3. Open COUNTER-037, configure a business profile for the supported environment, and create a draft in Billing Studio. Review tax treatment, customer details, quantities and the preview before finalizing.
-4. For standalone Android evaluation, choose standalone setup and configure the profile. For linked use, open Settings → Desktop Link on Windows and display its pairing QR. On Android, open Desktop Link and scan the correct edition's QR.
-5. Keep prior installations and backups until migration and signing compatibility are confirmed. Never reinstall to resolve a numbering or trust conflict.
+1. Download the `1.0.0` Windows installer (`COUNTER-037-Setup-1.0.0-x64.exe`), Android APK (`COUNTER-037-1.0.0.apk`), and `SHA256SUMS-1.0.0.txt` from [GitHub Releases (`v1.0.0`)](https://github.com/saileshchikkam/COUNTER-037/releases/tag/v1.0.0).
+2. Verify each download's **SHA-256** checksum against `SHA256SUMS-1.0.0.txt`. Note that the Windows installer is currently unsigned (`NotSigned` Authenticode); keep Windows Defender enabled and install manually via the verified checksum.
+3. On Windows, run Setup and choose Fresh installation, Reconnect existing data folder, or Restore from a verified backup. Keep application binaries and business data folders separate.
+4. Configure your Business Profile in **Settings → Business Profile** and create your first invoice in **Billing Studio**.
+5. On Android (`v11`, signed with `public.p12`), choose **Use standalone on this phone** for independent mobile billing, or open **Settings → Desktop Link** on Windows and scan/pair with your Android app over Wi-Fi or hotspot.
 
 See [Windows installation and recovery](docs/windows-rc4-correction.md) and [edition architecture](docs/edition-architecture.md).
 
-## Offline operation
+## Offline operation & safety boundaries
 
-The linked product uses one shared consecutive invoice series. Only the device with verified active issuance authority can finalize while the peer is unavailable. Transfer authority over an authenticated connection before working independently on the other device. The non-holder can save drafts while offline. A standalone phone with issued history or independently created catalog records requires explicit reconciliation before linking.
+The linked product uses **one shared consecutive invoice series**. Only the device currently holding verified active authority may finalize an invoice while disconnected; transfer authority over authenticated Desktop Link before switching primary billing devices. The non-holder can save drafts offline at any time. A standalone phone with existing issued history requires explicit reconciliation before pairing.
+
+- Full offline disk/device-image snapshot rollback resistance after authority handover cannot be physically guaranteed without dedicated monotonic hardware counters; never restore an older active authority snapshot.
+- Do not activate genuine tax billing without completing [GST qualification checklist](docs/PRODUCTION-CHECKLIST.md) with your tax advisor/accountant.
 
 ## Documents and recovery
 
-Original PDFs stay in the verified application archive. Windows organizes readable copies and Excel reports by date and reporting period. Candidate Phase 07 source adds native Save As and an export-folder preference on Windows, and Android's system folder picker and structured default Downloads hierarchy. Exported copies are separate from immutable originals.
+Original PDFs stay inside the protected application archive alongside the SQLite store. Exported readable copies (`Download PDF`, `Save As`, Android `Documents` hierarchy) and Excel reports (`Sales Excel Sheets`, `Excel Reports`) are separate copies from immutable originals.
 
-Use Windows Data Vault for linked recovery. Portable recovery inspection never reactivates a stale numbering ledger. Keep a verified copy on independent storage and preserve any later receipts before recovery. See [backup and recovery guide](docs/BACKUP-RECOVERY.md) for the shared safety model, [privacy](PRIVACY.md), and [security reporting](SECURITY.md).
+Use **Data Vault** on Windows for linked backups, and passphrase-encrypted portable recovery exports on standalone Android (inspection-only; never reactivates stale issuance authority). Keep independent backups outside the same internal drive. See [backup and recovery guide](docs/BACKUP-RECOVERY.md), [privacy](PRIVACY.md), and [security reporting](SECURITY.md).
 
 ## Development
 
-React, TypeScript, Vite and Material Web provide the Windows UI. Python, SQLite, PySide6 and Qt WebEngine provide the local desktop runtime. Android uses React Native and native Kotlin financial, ledger, PDF and networking components. PyInstaller and Inno Setup bundle Windows.
+React, TypeScript, Vite, and Material Web power the Windows UI; Python, SQLite, PySide6, Qt WebEngine, and XlsxWriter power the desktop runtime; React Native and Kotlin power Android (`minSdk 34`, `compileSdk/targetSdk 37`). PyInstaller and Inno Setup bundle Windows.
 
 Platform source: [Windows desktop UI](web), [Windows runtime](counter), [Android application](mobile/phase01a/app), and [shared verification](tests).
 
-See [engineering notes](docs/engineering.md), [changelog](CHANGELOG.md) and [GST production qualification checklist](docs/PRODUCTION-CHECKLIST.md). Use the existing application paths and synthetic development stores.
-
-Windows requires the [Microsoft Visual C++ v14 Redistributable (x64)](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). The public source is licensed under the [MIT License](LICENSE). Third-party components retain their own licenses. See [notices](docs/windows-third-party-notices.md).
-
+See [engineering notes](docs/engineering.md), [changelog](CHANGELOG.md), and [production configuration boundary](docs/PRODUCTION-CONFIGURATION.md). Windows requires the [Microsoft Visual C++ v14 Redistributable (x64)](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). The public source is licensed under the [MIT License](LICENSE); third-party components retain their own licenses ([notices](docs/windows-third-party-notices.md)).
 
 ## Architecture
 
@@ -67,12 +68,10 @@ Windows requires the [Microsoft Visual C++ v14 Redistributable (x64)](https://le
 flowchart LR
   W[Windows Billing Studio] --> WL[Local SQLite ledger and original PDF archive]
   A[Android Billing Studio] --> AL[Local protected ledger and original PDF archive]
-  WL <-->|Authenticated Desktop Link| AL
-  WL --> E[Excel reports and recovery copies]
+  WL <-->|Authenticated Desktop Link v2| AL
+  WL --> E[Excel reports and Data Vault backups]
   AL --> S[PDF export and encrypted recovery copies]
 ```
-
-Windows and Android can evaluate billing offline. A linked shared series has exactly one current holder; the other device saves drafts and may request a verified handover while connected. Production standalone configuration is approval-gated independently from the normal application branding. The linked production protocol remains unqualified.
 
 ## Author
 

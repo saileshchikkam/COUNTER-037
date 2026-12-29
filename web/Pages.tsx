@@ -689,7 +689,7 @@ export function SettingsPage({ section, restore, profile, editProfile, activateP
         <p className="sp-about-tagline">Every bill. Every detail.</p>
         <p className="quiet-text">Complex engineering. Simple billing.</p>
         <dl className="sp-kv-grid">
-          <div><dt>Version</dt><dd className="sp-mono">{edition?.version ?? '1.0.0-rc9'}</dd></div>
+          <div><dt>Version</dt><dd className="sp-mono">{edition?.version ?? '1.0.0'}</dd></div>
           <div><dt>Design system</dt><dd>Soft Precision</dd></div>
           <div><dt>Invoice template</dt><dd>GST Invoice v1.2 (A4)</dd></div>
           <div><dt>Architecture</dt><dd>Local-first</dd></div>

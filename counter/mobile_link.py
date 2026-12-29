@@ -29,6 +29,7 @@ from counter.edition import edition_config, edition_id, is_valid_edition_id
 from counter.mobile_discovery import DiscoveryOffer
 from counter.domain import TEMPLATE, VERSION, BillingError, amount_words, draft_data, final_values, financial_year, party_data, profile_data, require
 from counter.numbering import display_format, serial_number, starting_serial, year_for_date
+from counter.operating import CANDIDATE, PRODUCTION, PRODUCTION_SERIES, PRODUCTION_TEMPLATE, TEST_SERIES, check_production_issue
 from counter.storage import encode as storage_encode, file_hash
 from mobile.phase00.fiscal import fiscal_identity
 from mobile.phase00.key_link import PROFILE, canonical
@@ -226,8 +227,9 @@ def _edition_network(edition):
 
 
 class IntegratedWitness(Witness):
-    def __init__(self, root, seed=1, *, edition=None):
+    def __init__(self, root, seed=1, *, edition=None, store_mode=None):
         self.edition = edition or edition_id()
+        self.store_mode = store_mode or CANDIDATE
         require(is_valid_edition_id(self.edition), 'Unsupported Desktop Link edition.')
         # Validate the persisted edition before initializing or migrating any identity.
         existing = root / 'desktop-witness.sqlite3'
@@ -402,7 +404,8 @@ class IntegratedWitness(Witness):
         if not profile.get('name') and not profile.get('gstin'):
             return 0
         profile = profile_data(profile, complete=True)
-        require(profile['series'] == 'TST', 'This linked profile is configured for practice invoices only.')
+        expected_series = PRODUCTION_SERIES if self.store_mode == PRODUCTION else TEST_SERIES
+        require(profile['series'] == expected_series, 'This linked profile does not match the active invoice series.')
         row = db.execute('SELECT revision,snapshot FROM mobile_profiles ORDER BY revision DESC LIMIT 1').fetchone()
         revision, previous = row if row else (0, '')
         snapshot = storage_encode(profile)
@@ -463,6 +466,12 @@ class IntegratedWitness(Witness):
             require(peer_ed == self.edition, 'Cross-edition pairing or synchronization is not allowed.')
         elif self.edition == 'public':
             require(False, 'Public Desktop Link requires a matching public edition companion.')
+        peer_mode = message.get('mode')
+        if peer_mode is not None:
+            require(peer_mode in (CANDIDATE, PRODUCTION) and peer_mode == self.store_mode,
+                    'Cross-environment pairing or synchronization is not allowed.')
+        elif self.store_mode == PRODUCTION:
+            require(False, 'Production Desktop Link requires a matching production companion.')
 
     def authenticate(self, db, payload, signature, message, *, require_edition=False):
         super().authenticate(db, payload, signature, message)
@@ -519,6 +528,7 @@ class IntegratedWitness(Witness):
                 'seed': db.execute('SELECT seed FROM pilot').fetchone()[0],
                 'utc': self.clock().isoformat(),
                 'edition': self.edition,
+                'mode': self.store_mode,
                 'protocol': proto,
                 'cursor': cursor,
                 'head': head,
@@ -568,6 +578,12 @@ class IntegratedWitness(Witness):
                 require(type(phone_cursor) is int and type(acknowledged) is int and
                         0 <= acknowledged <= min(held_cursor, phone_cursor),
                         'Checkpoint mismatch. Issuance must stay locked.')
+                if auth['peerCursor'] > 0 and phone_cursor < auth['peerCursor']:
+                    raise _ConflictDetected(
+                        'peer-rollback', str(uuid4()), None, phone_cursor,
+                        auth, {'cursor': phone_cursor, 'head': message['head']},
+                        f'Companion ledger cursor rolled back from {auth["peerCursor"]} to {phone_cursor}. Explicit recovery is required.',
+                    )
                 # Check for stale restored phone claiming authority while behind Windows.
                 inc_auth = message.get('authority')
                 if isinstance(inc_auth, dict):
@@ -887,7 +903,8 @@ class IntegratedWitness(Witness):
         if self.edition == 'public' and active_revision == 0 and isinstance(message.get('profile'), dict):
             try:
                 imported = profile_data(message['profile'], complete=True)
-                if imported.get('series') == 'TST':
+                expected_series = PRODUCTION_SERIES if self.store_mode == PRODUCTION else TEST_SERIES
+                if imported.get('series') == expected_series:
                     offered_revision = message.get('profileRevision', 1)
                     require(type(offered_revision) is int and 1 <= offered_revision <= 2**31 - 1,
                             'Invalid business profile revision.')
@@ -969,7 +986,7 @@ class IntegratedWitness(Witness):
             desktop_originals_wanted = [{'id': key, 'sha256': dig} for key, dig in orig_rows if key not in cached][:12]
             self._apply_handover_messages(db, message, reply, peer_key, epoch, wanted, has_more_events)
 
-        return {**reply, **proof, **numbering_sync, 'edition': self.edition, 'billing': 2, 'profile': profile if profile_capable else PROFILE,
+        return {**reply, **proof, **numbering_sync, 'edition': self.edition, 'mode': self.store_mode, 'billing': 2, 'profile': profile if profile_capable else PROFILE,
                 'preferences': {'readableCustomerNames': readable_names},
                 **({'profileRevision': active_revision} if profile_capable else {}), **catalog_data,
                 'catalogReplies': acknowledgements, 'originalsWanted': wanted,
@@ -1021,17 +1038,20 @@ class IntegratedWitness(Witness):
             'Invalid original PDF authority.',
         )
         revision = receipt.get('profileRevision', 1)
+        expected_series = PRODUCTION_SERIES if self.store_mode == PRODUCTION else TEST_SERIES
         if self.edition == 'public' and receipt['source'] == 'phone' and db.execute('SELECT COUNT(*) FROM mobile_profiles').fetchone()[0] == 0:
             approved_profile = profile_data(receipt['profile'], complete=True)
-            require(approved_profile['series'] == 'TST', 'This linked profile is configured for practice invoices only.')
+            require(approved_profile['series'] == expected_series, 'This linked profile does not match the active invoice series.')
             db.execute('INSERT INTO mobile_profiles VALUES(?,?)', (revision, storage_encode(approved_profile)))
         else:
             approved_profile = self.profile_at(db, revision)
         draft, profile, result = final_values(receipt['draft'], approved_profile)
         from .web import wire_result
+        expected_synthetic = self.store_mode != PRODUCTION
+        expected_template = PRODUCTION_TEMPLATE if self.store_mode == PRODUCTION else TEMPLATE
         require(receipt['profile'] == profile and draft['id'] == receipt['id'] and draft['date'] == receipt['date'] and
-                receipt['synthetic'] is True and receipt['calculationVersion'] == VERSION and
-                receipt['templateVersion'] == TEMPLATE and receipt['result'] == wire_result(result) and
+                receipt['synthetic'] is expected_synthetic and receipt['calculationVersion'] == VERSION and
+                receipt['templateVersion'] == expected_template and receipt['result'] == wire_result(result) and
                 receipt['grossPaise'] == str(result['totals']['gross']) and receipt['taxPaise'] == str(result['totals']['tax']) and
                 receipt['words'] == amount_words(result['totals']['gross']) and not draft.get('correction_of'),
                 'The invoice does not match the approved financial rules.')
@@ -1126,7 +1146,7 @@ class IntegratedWitness(Witness):
 
 
 class MobileLink:
-    def __init__(self, folder, *, lab=False, seed=1, edition=None):
+    def __init__(self, folder, *, lab=False, seed=1, edition=None, store_mode=None):
         require(seed == 1 or (lab and seed == 6), "The acceptance sequence belongs to an isolated test witness.")
         self.edition = edition or ('private' if lab else edition_id())
         require(is_valid_edition_id(self.edition), 'Unsupported Desktop Link edition.')
@@ -1141,7 +1161,7 @@ class MobileLink:
         self.session_started = None
         folder.mkdir(parents=True, exist_ok=True)
         require(folder.resolve() == folder, 'The pilot witness folder must be local and unredirected.')
-        self.witness = IntegratedWitness(folder, seed, edition=self.edition)
+        self.witness = IntegratedWitness(folder, seed, edition=self.edition, store_mode=store_mode)
         with closing(self.witness.connect()) as db:
             listen, enabled, revoked = db.execute('SELECT listen,enabled,revoked FROM link_settings').fetchone()
         if enabled and not revoked:
@@ -1567,6 +1587,9 @@ class MobileLink:
         from .web import ADDRESS_WARNING, party_address_fits, wire_record, wire_result
         store = billing.store
         draft, profile, result = final_values(raw, store.profile())
+        if not billing.testing:
+            check_production_issue(store, draft, profile)
+        template_ver = PRODUCTION_TEMPLATE if not billing.testing else TEMPLATE
         require(profile['series'] == billing.series and not draft.get('correction_of'),
                 'Configure the business for this store before issuing.')
         require(party_address_fits(party_data(draft['party'])['address']), ADDRESS_WARNING)
@@ -1644,7 +1667,7 @@ class MobileLink:
                         'profile': profile,
                         'profileRevision': profile_rev,
                         'calculationVersion': VERSION,
-                        'templateVersion': TEMPLATE,
+                        'templateVersion': template_ver,
                         'result': wire_result(result),
                         'words': amount_words(result['totals']['gross']),
                         'grossPaise': str(result['totals']['gross']),
@@ -1669,7 +1692,7 @@ class MobileLink:
                     store.write_issued(
                         r_draft, r_profile, r_result, fy_label(receipt['year']),
                         f"{billing.series}/{fy_label(receipt['year'])}/{receipt['number']}",
-                        receipt['number'], receipt['issuedAt'], TEMPLATE,
+                        receipt['number'], receipt['issuedAt'], template_ver,
                     )
                     store.set_setting(f'mobile.original.{key}', DESKTOP_ORIGINAL_PROTOCOL)
         return self._finish_local_archive(billing, key)
@@ -1699,7 +1722,8 @@ class MobileLink:
     def queue_bill(self, billing, raw):
         store = billing.store
         draft, profile, _ = final_values(raw, store.profile())
-        require(profile['series'] == 'TST' and not draft.get('correction_of'), 'This connection permits practice invoices only.')
+        expected_series = PRODUCTION_SERIES if billing.mode == PRODUCTION else TEST_SERIES
+        require(profile['series'] == expected_series and not draft.get('correction_of'), 'This connection permits configured invoices only.')
         require(draft['date'] == self.witness.today(), 'Use the current Asia/Kolkata invoice date.')
         self.witness.require_access()
         key = draft['id']
@@ -1745,12 +1769,17 @@ class MobileLink:
             budget -= 1
             try:
                 draft, profile, result = final_values(receipt['draft'], receipt['profile'])
+                if not billing.testing:
+                    require(not receipt.get('synthetic') and receipt.get('templateVersion') == PRODUCTION_TEMPLATE,
+                            'Only verified production invoices may synchronize into a production store.')
+                    check_production_issue(store, draft, profile)
+                target_template = PRODUCTION_TEMPLATE if not billing.testing else TEMPLATE
                 invoice = store.invoice(key)
                 if invoice is None:
                     with store.transaction():
                         store.write_issued(draft, profile, result, financial_year(draft['date']),
                             f"{billing.series}/{year_for_date(draft['date'])}/{receipt['number']}", receipt['number'],
-                            receipt['issuedAt'], TEMPLATE)
+                            receipt['issuedAt'], target_template)
                         if not store.profile()['name'] and profile.get('name'):
                             store.save_profile(profile)
                         if receipt.get('originalSource') == ORIGINAL_PROTOCOL:

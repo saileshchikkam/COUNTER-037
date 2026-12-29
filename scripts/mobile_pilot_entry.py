@@ -12,7 +12,7 @@ from counter.branding import edition_name
 from counter.domain import require
 from counter.desktop_store import protect_directory, upgrade_guard
 from counter.edition import edition_config, windows_config
-from counter.operating import CANDIDATE
+from counter.operating import CANDIDATE, PRODUCTION
 from counter.web import DIST, open_environment, serve
 from counter.web_desktop import launch_verified_update, release_desktop
 from mobile.phase00.key_link import PROFILE
@@ -43,6 +43,7 @@ def main():
     frozen = getattr(sys, 'frozen', False)
     parser = ArgumentParser(description=__doc__)
     parser.add_argument('--worker', action='store_true')
+    parser.add_argument('--production', action='store_true')
     if not frozen:
         parser.add_argument('--dev-root', type=Path, required=True)
         parser.add_argument('--lab', action='store_true')
@@ -51,6 +52,10 @@ def main():
     lab = not frozen and args.lab
     edition = edition_config()
     win = windows_config()
+    mode_file = Path(sys.executable).parent / 'store-mode.txt'
+    production = args.production or (
+        frozen and mode_file.is_file() and mode_file.read_text(encoding='ascii').strip() == PRODUCTION)
+    environment = PRODUCTION if production else CANDIDATE
     data, documents = root / 'store', root / 'COUNTER-037 Data'
     if args.worker:
         token = os.environ.pop('COUNTER_DESKTOP_TOKEN', '')
@@ -58,7 +63,7 @@ def main():
         require(len(token) == 64 and channel.startswith('COUNTER-037-worker-'),
                 'Open the engine from the private desktop launcher.')
         with upgrade_guard(win['mutex']):
-            serve(0, data, desktop=(documents, token.encode('ascii'), channel), mode=CANDIDATE,
+            serve(0, data, desktop=(documents, token.encode('ascii'), channel), mode=environment,
                   mobile_pilot=True, mobile_lab=lab, edition=edition)
         return 0
     if sys.platform == 'win32':
@@ -68,11 +73,11 @@ def main():
     try:
         with upgrade_guard(win['mutex']):
             require((DIST / 'index.html').is_file(), 'Build the Billing Studio frontend first.')
-            with closing(open_environment(data, CANDIDATE, create=True)) as store:
-                if edition.get('seedFixtureProfile') and not store.profile()['name']:
+            with closing(open_environment(data, environment, create=True)) as store:
+                if edition.get('seedFixtureProfile') and not production and not store.profile()['name']:
                     store.save_profile(PROFILE)
             arguments = [] if frozen else ['-m', 'scripts.mobile_pilot_entry', '--dev-root', str(root),
-                                           *(['--lab'] if lab else [])]
+                                           *(['--lab'] if lab else []), *(['--production'] if production else [])]
             result, handoff = release_desktop(app, data, documents, mobile_arguments=arguments)
         launch_verified_update(data, documents, handoff, public=False)
         return result

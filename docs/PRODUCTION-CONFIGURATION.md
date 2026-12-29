@@ -1,6 +1,6 @@
 # Production configuration and activation boundary
 
-The source supports a separate standalone production path on both platforms. Actual production approval remains absent. The coordinated RC7 installations continue to use their existing candidate stores.
+The source supports a separate standalone and paired production path on both platforms. Actual production approval remains empty (`PRODUCTION_POLICY = None`) pending business-specific owner and accountant sign-off. Installed `1.0.0` applications operate in practice/evaluation mode by default until explicitly activated with an approved policy.
 
 Windows opens a separately registered production data directory, requires a reviewed scope in `counter/operating.py`, explicit activation and a confirmed invoice format under the approved supplier identity. The production path validates the supported ordinary domestic goods transaction, date, HSN and GST rates before committing a number. The original renderer uses the production template version and recipient designation.
 
@@ -10,6 +10,6 @@ The qualified Android renderer accepts only a receipt committed in the productio
 
 An actual reviewed policy must be supplied through an authorized per-business production configuration workflow after the owner and accountant approve the precise requirements. Do not embed private approval data in a generally distributed public artifact or commit it to Git. No current deployed policy, production key, or accountant approval is assumed.
 
-The current linked Desktop Link protocol explicitly remains synthetic. With the shared consecutive series retained, a robust production linked deployment must establish rollback-resistant authority and safe replacement recovery before enabling its production transport. A standalone technical qualification is not a substitute for those linked-deployment requirements.
+The Desktop Link v2 protocol supports `PRODUCTION` store mode when both peers share the same environment, enforcing cross-environment (`candidate` vs `production`) rejection, post-activation standalone-to-linked locking (`PilotLedger.beginEnrollment`), production template/series validation, single active holder handover, and connected `peer-rollback` conflict detection. Full offline OS/disk-image snapshot rollback after authority handover remains unsupported on current hardware without dedicated monotonic NV counters; keep simultaneous disconnected dual-issuance disabled.
 
 See the [accountant checklist](PRODUCTION-CHECKLIST.md), [recovery procedure](BACKUP-RECOVERY.md) and [release limitations](RELEASE-STATUS.md).

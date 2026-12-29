@@ -266,7 +266,7 @@ class Billing:
         origin = self.store.setting(f"mobile.original.{invoice['id']}")
         if incoming is not None:
             data, digest = incoming
-            require(self.testing and origin == 'android-v1' and
+            require(origin == 'android-v1' and
                     invoice['document']['checksum'] in (None, '', digest) and
                     (existing is None or file_hash(existing) == digest),
                     'The incoming original conflicts with the recorded document.')
@@ -906,8 +906,8 @@ class LocalServer(HTTPServer):
 def serve(port, root, *, desktop=None, mode=DEVELOPMENT, mobile_pilot=False, mobile_lab=False, edition=None):
     require((mode == DEVELOPMENT and desktop is None) or (desktop and mode in (CANDIDATE, PRODUCTION) and port == 0),
             'Installed stores require a private authenticated desktop session on an assigned port.')
-    require(not mobile_pilot or (desktop and mode == CANDIDATE),
-            'Desktop Link requires the isolated candidate environment.')
+    require(not mobile_pilot or (desktop and mode in (CANDIDATE, PRODUCTION)),
+            'Desktop Link requires an installed billing environment.')
     active_edition = edition or edition_config()
     app = QGuiApplication([sys.argv[0]])
     load_fonts(app)
@@ -923,7 +923,7 @@ def serve(port, root, *, desktop=None, mode=DEVELOPMENT, mobile_pilot=False, mob
     try:
         with LocalServer(('127.0.0.1', port), Handler) as server, closing(
                 open_test_store(root) if desktop is None else open_environment(root, mode)) as store, (
-                private_mobile_link(root.parent / 'witness', lab=mobile_lab, edition=active_edition['editionId']) if mobile_pilot else nullcontext()) as link:
+                private_mobile_link(root.parent / 'witness', lab=mobile_lab, edition=active_edition['editionId'], store_mode=mode) if mobile_pilot else nullcontext()) as link:
             if desktop:
                 server.desktop_token = token
                 server.desktop_channel = channel
@@ -944,9 +944,9 @@ def serve(port, root, *, desktop=None, mode=DEVELOPMENT, mobile_pilot=False, mob
         lock.unlock()
 
 
-def private_mobile_link(folder, *, lab=False, edition=None):
+def private_mobile_link(folder, *, lab=False, edition=None, store_mode=None):
     from .mobile_link import MobileLink
-    return MobileLink(folder, lab=lab, edition=edition)
+    return MobileLink(folder, lab=lab, edition=edition, store_mode=store_mode)
 
 
 def main():

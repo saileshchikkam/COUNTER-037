@@ -83,6 +83,7 @@ internal class PilotLink(private val context: Context, private val ledger: Pilot
         val enrollment = ledger.beginEnrollment(endpoint)
         val body = JSONObject().put("epoch", enrollment.epoch).put("peer", ledger.publicKey())
             .put("token", token).put("authorityProtocol", 2).put("edition", BuildConfig.EDITION_ID)
+            .put("mode", if (ledger.productionMode) "production" else "candidate")
         val reply = try {
             post(endpoint, "/pilot/enroll", body)
         } catch (rejected: DesktopLinkIssue) {
@@ -432,6 +433,15 @@ internal class PilotLink(private val context: Context, private val ledger: Pilot
             }
         } else if (remote.isNotEmpty() && remote != BuildConfig.EDITION_ID) {
             throw DesktopLinkIssue("Cross-edition pairing or synchronization is not allowed.")
+        }
+        val remoteMode = reply.optString("mode", "")
+        if (remoteMode.isNotEmpty()) {
+            val expectedMode = if (ledger.productionMode) "production" else "candidate"
+            if (remoteMode != expectedMode) {
+                throw DesktopLinkIssue("Cross-environment pairing or synchronization is not allowed.")
+            }
+        } else if (ledger.productionMode) {
+            throw DesktopLinkIssue("Production Desktop Link requires a matching production desktop.")
         }
     }
 

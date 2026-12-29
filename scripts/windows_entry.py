@@ -39,7 +39,7 @@ def main():
     production = args.production or (
         use_installed_mode and mode_file.is_file() and mode_file.read_text(encoding='ascii').strip() == PRODUCTION)
     environment = PRODUCTION if production else CANDIDATE
-    enable_link = not production
+    enable_link = True
     if args.worker:
         root = validate_root(args.worker, Path(sys.executable).parent)
         require(configured_root(environment) == root, 'The local engine needs its registered data folder.')

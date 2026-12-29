@@ -1008,7 +1008,7 @@ function Workspace() {
       break;
     }
     case 'Software Updates': {
-      const appVersion = status?.appVersion || pilot?.appVersion || '1.0.0-rc9';
+      const appVersion = status?.appVersion || pilot?.appVersion || '1.0.0';
       content=<>{title('Software Updates')}{section(<>
         {description('Current version')}<Text style={s.value}>{appVersion}</Text>
         {description('Last successful check: '+(pilotUpdate?.checked||'Not checked'))}
@@ -1032,7 +1032,7 @@ function Workspace() {
       </>)}</>;
       break;
     case 'About': {
-      const appVersion = status?.appVersion || pilot?.appVersion || '1.0.0-rc9';
+      const appVersion = status?.appVersion || pilot?.appVersion || '1.0.0';
       content=<>{title('About')}{section(<><Image accessible={false} source={{uri:'pilot_mark'}} style={[s.brandMark, editionId === 'public' && {tintColor: undefined}]} resizeMode="contain"/>
         <Text style={s.strong}>{brand}</Text>{description(`GST Billing Studio · ${editionLabel}`)}{description(`${appVersion} · Local-first · GST Invoice v1.2`)}{description('Every bill. Every detail.')}{description('Complex engineering. Simple billing.')}{description('Soft Precision')}{!status?.production&&description('Tax invoicing: approval pending')}</>)}</>;
       break;

@@ -8,7 +8,7 @@
   #define EditionName "COUNTER Mobile Private"
 #endif
 #ifndef EditionVersion
-  #define EditionVersion "1.0.0-rc9"
+  #define EditionVersion "1.0.0"
 #endif
 #ifndef EditionMutex
   #define EditionMutex "COUNTER-037-Private"

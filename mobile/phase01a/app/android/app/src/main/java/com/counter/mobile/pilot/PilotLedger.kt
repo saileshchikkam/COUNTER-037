@@ -395,7 +395,9 @@ internal class PilotLedger(
     fun businessDay(): String = readClock().day().toString()
 
     fun beginEnrollment(endpoint: Endpoint): Enrollment = write { db ->
-        check(!productionMode) { "This reviewed production scope permits standalone billing only. Desktop Link requires separate production qualification." }
+        check(!(productionMode && saved(db, "standalone-mode") == "1")) {
+            "Standalone production billing cannot switch directly to Desktop Link after activation."
+        }
         val existing = state(db)
         if (existing != null) {
             if (!existing.enrollment.ready && existing.enrollment.endpoint.pin.isEmpty()) {
@@ -403,7 +405,7 @@ internal class PilotLedger(
                 val localCatalog = db.rawQuery("SELECT 1 FROM mobile_catalog WHERE pending=0 LIMIT 1", null)
                     .use { it.moveToFirst() }
                 check(cursor == 0L && !localCatalog &&
-                    (saved(db, "standalone-mode") == "1" || saved(db, "public-setup-unenrolled") == "1")) {
+                    ((!productionMode && saved(db, "standalone-mode") == "1") || saved(db, "public-setup-unenrolled") == "1")) {
                     "This phone already has standalone billing history. Preserve it and arrange explicit reconciliation before pairing."
                 }
                 db.execSQL("UPDATE authority SET host=?,port=?,pin=? WHERE id=1",
@@ -690,7 +692,7 @@ internal class PilotLedger(
         val scope = checkNotNull(productionScope) { "Production approval is not configured." }
         require(confirmed && scope.approves(activeProfile(db))) { "Confirm the reviewed production business and numbering scope." }
         val local = requireState(db)
-        check(standaloneAuthority(db, local) && !hasConflicts(db))
+        check((standaloneAuthority(db, local) || local.enrollment.ready) && !hasConflicts(db))
         val (cursor, _) = validateFence(db, local)
         requireRunningClock(db, local, readClock())
         val year = fiscalYear(readClock().day())
@@ -753,6 +755,7 @@ internal class PilotLedger(
             .put("head", digest).put("ack", local.ack).put("ackDigest", at(db, local.ack))
             .put("events", events).put("nonce", nonce).put("billing", 2).put("authorityProtocol", 2)
             .put("edition", BuildConfig.EDITION_ID)
+            .put("mode", if (productionMode) "production" else "candidate")
             .put("catalogChanges", queuedCatalog(db))
             .put("cachedDesktopOriginals", cachedOriginals)
             .put("authority", JSONObject().put("holder", auth.holder).put("revision", auth.revision)
@@ -802,8 +805,21 @@ internal class PilotLedger(
         val initialCursor = validateFence(db, local).first
         var (cursor, head) = validateFence(db, local)
         var auth = authorityState(db)
+        val remoteMode = reply.optString("mode", "")
+        if (remoteMode.isNotEmpty()) {
+            check(remoteMode == if (productionMode) "production" else "candidate") {
+                "Cross-environment synchronization is not allowed."
+            }
+        } else {
+            check(!productionMode) { "Production Desktop Link requires a matching production desktop." }
+        }
         val desktopCursor = reply.getLong("cursor")
         val desktopHead = reply.getString("head")
+        val lastDesktopCursor = saved(db, "desktop-cursor")?.toLong() ?: 0L
+        if (lastDesktopCursor > 0L && desktopCursor < lastDesktopCursor) {
+            recordConflict(db, "peer-rollback", "Desktop checkpoint rolled back from $lastDesktopCursor to $desktopCursor.")
+            throw WitnessRejected()
+        }
         val acked: Long
         if (desktopCursor <= cursor) {
             if (desktopCursor !in local.ack..cursor || at(db, desktopCursor) != desktopHead) {
@@ -824,6 +840,12 @@ internal class PilotLedger(
                 val digest = entry.getString("digest")
                 check(hash(raw.toByteArray(Charsets.UTF_8)) == digest) { "Desktop invoice digest mismatch." }
                 val rec = JSONObject(raw)
+                if (productionMode) {
+                    check(!rec.optBoolean("synthetic", false) &&
+                        rec.optString("templateVersion") == BillRules.PRODUCTION_TEMPLATE) {
+                        "Only verified production invoices may synchronize into a production ledger."
+                    }
+                }
                 val c = rec.getLong("cursor")
                 val id = rec.getString("id")
                 val year = rec.getInt("year")
@@ -883,6 +905,7 @@ internal class PilotLedger(
             }
             acked = curCursor
         }
+        writeValue(db, "desktop-cursor", maxOf(lastDesktopCursor, desktopCursor).toString())
 
         if (reply.optInt("billing") == 2) {
             val rawProfile = reply.getJSONObject("profile")
@@ -1177,8 +1200,8 @@ internal class PilotLedger(
         val year = fiscalYear(day)
         val numCfg = activeNumbering(db, year)
         productionScope?.let { scope ->
-            check(source == "phone" && standaloneAuthority(db, local) && productionActive(db)) {
-                "Complete reviewed standalone production activation before issuing."
+            check((standaloneAuthority(db, local) || local.enrollment.ready) && productionActive(db)) {
+                "Complete reviewed production activation before issuing."
             }
             check(year >= scope.firstYear && (cursor > 0L || year == scope.firstYear)) {
                 "Reconcile the approved starting financial year before first production issuance."

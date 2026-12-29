@@ -154,10 +154,10 @@ class Phase06FTests(unittest.TestCase):
 
     def test_version_and_production_gate_honesty(self):
         self.assertIsNone(PRODUCTION_POLICY)
-        self.assertEqual(edition.edition_config('public')['version'], '1.0.0-rc9')
-        self.assertEqual(edition.edition_config('public')['android']['versionCode'], 10)
-        self.assertEqual(edition.edition_config('private')['version'], '1.0.0-rc9')
-        self.assertEqual(edition.edition_config('private')['android']['versionCode'], 22)
+        self.assertEqual(edition.edition_config('public')['version'], '1.0.0')
+        self.assertEqual(edition.edition_config('public')['android']['versionCode'], 11)
+        self.assertEqual(edition.edition_config('private')['version'], '1.0.0')
+        self.assertEqual(edition.edition_config('private')['android']['versionCode'], 23)
 
 
 if __name__ == '__main__':
